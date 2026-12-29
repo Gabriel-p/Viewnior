@@ -1,6 +1,6 @@
 # Viewnior - Fast and elegant image viewer
 
-> **This is an unofficial GTK 4 port of [Viewnior](https://github.com/hellosiyan/Viewnior)**, made by [Gabriel-p](https://github.com/Gabriel-p) in December 2026 from version 1.8. The original was written by Siyan Panayotov, who is not involved in this version. See [NEWS](NEWS) for what has changed.
+> **This is an unofficial GTK 4 port of [Viewnior](https://github.com/hellosiyan/Viewnior)**, made by [Gabriel-p](https://github.com/Gabriel-p) in December 2026 from version 1.8. Siyan Panayotov is the initial developer of Viewnior, up to version 1.8, and is not involved in this port, which continues with its own version numbers. See [NEWS](NEWS) for what has changed.
 
 This is Viewnior, an image viewer program. Created to be simple, fast and elegant. Its minimalistic interface provides more screenspace for your images. Among its features are:
 

@@ -11,7 +11,7 @@ project('viewnior', 'c', 'cpp',
   ]
 )
 
-app_id = 'com.siyanpanayotov.Viewnior'
+app_id = 'io.github.gabriel_p.Viewnior'
 
 add_project_arguments('-Wno-unused-parameter', language: ['c', 'cpp'])
 # Exiv2 0.27 has std::auto_ptr in its headers

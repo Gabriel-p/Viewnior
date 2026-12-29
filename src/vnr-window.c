@@ -1425,7 +1425,7 @@ static void
 show_about (VnrWindow *window)
 {
     const char *authors[] = {
-        "Siyan Panayotov <contact@siyanpanayotov.com>",
+        "Siyan Panayotov (initial developer) <contact@siyanpanayotov.com>",
         "Björn Lindqvist (GtkImageView)",
         NULL
     };

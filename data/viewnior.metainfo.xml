@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>com.siyanpanayotov.Viewnior</id>
-  <launchable type="desktop-id">com.siyanpanayotov.Viewnior.desktop</launchable>
+  <id>io.github.gabriel_p.Viewnior</id>
+  <launchable type="desktop-id">io.github.gabriel_p.Viewnior.desktop</launchable>
   <provides>
     <id>viewnior.desktop</id>
     <binary>viewnior</binary>
@@ -18,7 +18,7 @@
       the ability to rotate, flip and crop images, support for animations (GIF),
       support for reading image metadata, and the ability to configure mouse actions.
     </p>
-    <p>This is an unofficial GTK 4 port of the original by Siyan Panayotov.</p>
+    <p>This is an unofficial GTK 4 port of Viewnior, whose initial developer is Siyan Panayotov.</p>
   </description>
   <url type="homepage">https://github.com/Gabriel-p/Viewnior</url>
   <url type="bugtracker">https://github.com/Gabriel-p/Viewnior/issues</url>
