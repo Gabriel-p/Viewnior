@@ -20,1296 +20,630 @@
  * along with Viewnior.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <gtk/gtk.h>
-#include <gdk/gdkkeysyms.h>
+#include <config.h>
 #include <math.h>
-#include <stdlib.h>
 
-#include "uni-dragger.h"
 #include "uni-image-view.h"
-#include "uni-dragger.h"
-#include "uni-anim-view.h"
-#include "uni-marshal.h"
-#include "uni-zoom.h"
-#include "uni-utils.h"
-#include "vnr-window.h"
+#include "uni-texture.h"
 
-#define g_signal_handlers_disconnect_by_data(instance, data) \
-    g_signal_handlers_disconnect_matched ((instance), G_SIGNAL_MATCH_DATA, \
-                                          0, 0, NULL, NULL, (data))
-#define g_signal_handlers_block_by_data(instance, data) \
-    g_signal_handlers_block_matched ((instance), G_SIGNAL_MATCH_DATA, \
-                                     0, 0, NULL, NULL, (data))
-#define g_signal_handlers_unblock_by_data(instance, data) \
-    g_signal_handlers_unblock_matched ((instance), G_SIGNAL_MATCH_DATA, \
-                                       0, 0, NULL, NULL, (data))
+/* Shows a texture, zoomed and scrolled. The scroll offset is kept in the
+ * adjustments, in widget coordinates. The zoom factor counts device pixels per
+ * image pixel, so that 100% is sharp on scaled displays too. */
 
-/*************************************************************/
-/***** Private data ******************************************/
-/*************************************************************/
-enum {
-    SET_ZOOM,
-    ZOOM_IN,
-    ZOOM_OUT,
-    SET_FITTING,
-    SCROLL,
-    ZOOM_CHANGED,
-    PIXBUF_CHANGED,
-    LAST_SIGNAL
+#define SCROLL_STEP 20.0
+
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS    /* GdkPixbufAnimationIter needs GTimeVal */
+
+struct _UniImageView {
+    GtkWidget parent;
+
+    GtkAdjustment *hadj;
+    GtkAdjustment *vadj;
+
+    GdkTexture *texture;
+    double zoom;
+    UniFittingMode fitting;
+    gboolean smooth;
+    GdkRGBA background;         /* transparent means the theme's own */
+    int request_width;
+    int request_height;
+
+    double drag_x;
+    double drag_y;
+
+    GdkPixbufAnimation *anim;
+    GdkPixbufAnimationIter *iter;
+    GTimeVal anim_time;
+    guint anim_source;
 };
 
-static guint uni_image_view_signals[LAST_SIGNAL] = { 0 };
+G_GNUC_END_IGNORE_DEPRECATIONS
 
-G_DEFINE_TYPE (UniImageView, uni_image_view, GTK_TYPE_WIDGET);
+enum { PROP_0, PROP_HADJUSTMENT, PROP_VADJUSTMENT, PROP_HSCROLL_POLICY, PROP_VSCROLL_POLICY };
+enum { VIEW_CHANGED, LAST_SIGNAL };
+static guint signals[LAST_SIGNAL];
+
+G_DEFINE_FINAL_TYPE_WITH_CODE (UniImageView, uni_image_view, GTK_TYPE_WIDGET,
+                               G_IMPLEMENT_INTERFACE (GTK_TYPE_SCROLLABLE, NULL))
 
 /*************************************************************/
-/***** Static stuff ******************************************/
+/***** Geometry **********************************************/
 /*************************************************************/
 
-static Size
-uni_image_view_get_pixbuf_size (UniImageView * view)
+/* Device pixels per widget coordinate */
+double
+uni_image_view_get_scale (UniImageView *view)
 {
-    Size s = { 0, 0 };
-    if (!view->pixbuf)
-        return s;
+    GtkNative *native = gtk_widget_get_native (GTK_WIDGET (view));
+    GdkSurface *surface = native ? gtk_native_get_surface (native) : NULL;
 
-    s.width = gdk_pixbuf_get_width (view->pixbuf);
-    s.height = gdk_pixbuf_get_height (view->pixbuf);
-    return s;
-}
-
-static Size
-uni_image_view_get_allocated_size (UniImageView * view)
-{
-    GtkAllocation allocation;
-    gtk_widget_get_allocation (GTK_WIDGET (view), &allocation);
-    Size size = {
-        .width = allocation.width,
-        .height = allocation.height
-    };
-    return size;
-}
-
-static Size
-uni_image_view_get_zoomed_size (UniImageView * view)
-{
-    Size size = uni_image_view_get_pixbuf_size (view);
-    size.width = (int) (size.width * view->zoom + 0.5);
-    size.height = (int) (size.height * view->zoom + 0.5);
-    return size;
+    return surface ? gdk_surface_get_scale (surface)
+                   : gtk_widget_get_scale_factor (GTK_WIDGET (view));
 }
 
 static void
-uni_image_view_clamp_offset (UniImageView * view, gdouble * x, gdouble * y)
+get_zoomed_size (UniImageView *view, double zoom, double *width, double *height)
 {
-    Size alloc = uni_image_view_get_allocated_size (view);
-    Size zoomed = uni_image_view_get_zoomed_size (view);
+    double scale = uni_image_view_get_scale (view);
 
-    *x = MIN (*x, zoomed.width - alloc.width);
-    *y = MIN (*y, zoomed.height - alloc.height);
-    *x = MAX (*x, 0);
-    *y = MAX (*y, 0);
+    if (!view->texture)
+    {
+        *width = *height = 0;
+        return;
+    }
+    *width = MAX (round (gdk_texture_get_width (view->texture) * zoom), 1) / scale;
+    *height = MAX (round (gdk_texture_get_height (view->texture) * zoom), 1) / scale;
+}
+
+/* A size that is over by less than a device pixel only comes from rounding. */
+static gboolean
+is_bigger (UniImageView *view, double size, double available)
+{
+    return size - available >= 1.0 / uni_image_view_get_scale (view);
+}
+
+/* The area of the widget that the whole image takes, visible or not */
+static void
+get_image_rect (UniImageView *view, graphene_rect_t *rect)
+{
+    double scale = uni_image_view_get_scale (view);
+    double available_w = gtk_widget_get_width (GTK_WIDGET (view));
+    double available_h = gtk_widget_get_height (GTK_WIDGET (view));
+    double width, height, x, y;
+
+    get_zoomed_size (view, view->zoom, &width, &height);
+
+    x = is_bigger (view, width, available_w)
+        ? -gtk_adjustment_get_value (view->hadj) : (available_w - width) / 2;
+    y = is_bigger (view, height, available_h)
+        ? -gtk_adjustment_get_value (view->vadj) : (available_h - height) / 2;
+
+    /* On whole device pixels, or the image would be blurred */
+    graphene_rect_init (rect, floor (x * scale + 0.5) / scale,
+                        floor (y * scale + 0.5) / scale, width, height);
 }
 
 static void
-uni_image_view_update_adjustments (UniImageView * view)
+configure_adjustments (UniImageView *view, double x, double y)
 {
-    Size zoomed = uni_image_view_get_zoomed_size (view);
-    Size alloc = uni_image_view_get_allocated_size (view);
+    double available_w = gtk_widget_get_width (GTK_WIDGET (view));
+    double available_h = gtk_widget_get_height (GTK_WIDGET (view));
+    double width, height;
 
-    gtk_adjustment_configure (view->hadj,
-                              view->offset_x,
-                              0.0,
-                              zoomed.width,
-                              20.0,
-                              alloc.width / 2,
-                              alloc.width);
+    get_zoomed_size (view, view->zoom, &width, &height);
+    if (!is_bigger (view, width, available_w))
+        width = available_w;
+    if (!is_bigger (view, height, available_h))
+        height = available_h;
 
-    gtk_adjustment_configure (view->vadj,
-                              view->offset_y,
-                              0.0,
-                              zoomed.height,
-                              20.0,
-                              alloc.height / 2,
-                              alloc.height);
+    gtk_adjustment_configure (view->hadj, CLAMP (x, 0, width - available_w), 0, width,
+                              SCROLL_STEP, available_w / 2, available_w);
+    gtk_adjustment_configure (view->vadj, CLAMP (y, 0, height - available_h), 0, height,
+                              SCROLL_STEP, available_h / 2, available_h);
 
-    g_signal_handlers_block_by_data (G_OBJECT (view->hadj), view);
-    g_signal_handlers_block_by_data (G_OBJECT (view->vadj), view);
-    gtk_adjustment_changed (view->hadj);
-    gtk_adjustment_changed (view->vadj);
-    g_signal_handlers_unblock_by_data (G_OBJECT (view->hadj), view);
-    g_signal_handlers_unblock_by_data (G_OBJECT (view->vadj), view);
+    gtk_widget_queue_draw (GTK_WIDGET (view));
+    g_signal_emit (view, signals[VIEW_CHANGED], 0);
 }
 
-/**
- * This method must only be used by uni_image_view_zoom_to_fit () and
- * uni_image_view_set_zoom ().
- **/
+/* Recalculates everything that depends on the size of the widget or the image */
 static void
-uni_image_view_set_zoom_with_center (UniImageView * view,
-                                     gdouble zoom,
-                                     gdouble center_x,
-                                     gdouble center_y, gboolean is_allocating)
+update_layout (UniImageView *view)
 {
-    gdouble zoom_ratio = zoom / view->zoom;
+    int width = gtk_widget_get_width (GTK_WIDGET (view));
+    int height = gtk_widget_get_height (GTK_WIDGET (view));
 
-    Size zoomed = uni_image_view_get_zoomed_size (view);
-    Size alloc = uni_image_view_get_allocated_size (view);
-    gint x, y;
-
-    x = alloc.width - zoomed.width;
-    y = alloc.height - zoomed.height;
-    x = (x<0)?0:x;
-    y = (y<0)?0:y;
-
-    gdouble offset_x, offset_y;
-    offset_x = (view->offset_x + center_x -x/2) * zoom_ratio - center_x;
-    offset_y = (view->offset_y + center_y -y/2) * zoom_ratio - center_y;
-    view->zoom = zoom;
-
-    uni_image_view_clamp_offset (view, &offset_x, &offset_y);
-    view->offset_x = offset_x;
-    view->offset_y = offset_y;
-
-    if (!is_allocating && zoom_ratio != 1.0)
-    {
-        view->fitting = UNI_FITTING_NONE;
-        uni_image_view_update_adjustments (view);
-        gtk_widget_queue_draw (GTK_WIDGET (view));
-    }
-
-    g_signal_emit (G_OBJECT (view),
-                   uni_image_view_signals[ZOOM_CHANGED], 0);
-}
-
-static void
-uni_image_view_set_zoom_no_center (UniImageView * view,
-                                   gdouble zoom, gboolean is_allocating)
-{
-    Size alloc = uni_image_view_get_allocated_size (view);
-    gdouble center_x = alloc.width / 2.0;
-    gdouble center_y = alloc.height / 2.0;
-    uni_image_view_set_zoom_with_center (view, zoom,
-                                         center_x, center_y, is_allocating);
-}
-
-static void
-uni_image_view_zoom_to_fit (UniImageView * view, gboolean is_allocating)
-{
-    Size img = uni_image_view_get_pixbuf_size (view);
-    Size alloc = uni_image_view_get_allocated_size (view);
-
-    gdouble ratio_x = (gdouble) alloc.width / img.width;
-    gdouble ratio_y = (gdouble) alloc.height / img.height;
-
-    gdouble zoom = MIN (ratio_y, ratio_x);
-
-    if (view->fitting == UNI_FITTING_NORMAL)
-        zoom = CLAMP (zoom, UNI_ZOOM_MIN, 1.0);
-    else if (view->fitting == UNI_FITTING_FULL)
-        zoom = CLAMP (zoom, UNI_ZOOM_MIN, UNI_ZOOM_MAX);
-
-    uni_image_view_set_zoom_no_center (view, zoom, is_allocating);
-}
-
-static void
-uni_image_view_draw_background (UniImageView * view,
-                                GdkRectangle * image_area, Size alloc)
-{
-    GtkWidget *widget = GTK_WIDGET (view);
-    int n;
-
-    GtkStyle *style = gtk_widget_get_style (widget);
-    GdkGC *gc = style->bg_gc[GTK_STATE_NORMAL];
-
-    GdkWindow *window = gtk_widget_get_window (widget);
-
-    GdkRectangle borders[4];
-    GdkRectangle outer = { 0, 0, alloc.width, alloc.height };
-    uni_rectangle_get_rects_around (&outer, image_area, borders);
-    for (n = 0; n < 4; n++)
-    {
-        // Not sure why incrementing the size is necessary.
-        borders[n].width++;
-        borders[n].height++;
-        uni_draw_rect (window, gc, TRUE, &borders[n]);
-    }
-}
-
-/**
- * uni_image_view_repaint_area:
- * @paint_rect: The rectangle on the widget that needs to be redrawn.
- *
- * Redraws the porition of the widget defined by @paint_rect.
- **/
-static int
-uni_image_view_repaint_area (UniImageView * view, GdkRectangle * paint_rect)
-{
-    if (view->is_rendering)
-        return FALSE;
-
-    // Do not draw zero size rectangles.
-    if (!paint_rect->width || !paint_rect->height)
-        return FALSE;
-
-    view->is_rendering = TRUE;
-
-    // Image area is the area on the widget occupied by the pixbuf.
-    GdkRectangle image_area = {0, 0, 0, 0};
-    Size alloc = uni_image_view_get_allocated_size (view);
-    uni_image_view_get_draw_rect (view, &image_area);
-    if (image_area.x > 0 ||
-        image_area.y > 0 ||
-        image_area.width < alloc.width || image_area.height < alloc.height)
-    {
-        uni_image_view_draw_background (view, &image_area, alloc);
-    }
-    GtkWidget *widget = GTK_WIDGET (view);
-
-    // Paint area is the area on the widget that should be redrawn.
-    GdkRectangle paint_area = {0, 0, 0, 0};
-    gboolean intersects = gdk_rectangle_intersect (&image_area,
-                                                   paint_rect,
-                                                   &paint_area);
-    if (intersects && view->pixbuf)
-    {
-        int src_x =
-            (int) ((view->offset_x + (gdouble) paint_area.x -
-                    (gdouble) image_area.x) + 0.5);
-        int src_y =
-            (int) ((view->offset_y + (gdouble) paint_area.y -
-                    (gdouble) image_area.y) + 0.5);
-
-        UniPixbufDrawOpts opts = {
-            view->zoom,
-            (GdkRectangle) {src_x, src_y,
-                            paint_area.width, paint_area.height},
-            paint_area.x, paint_area.y,
-            view->interp,
-            view->pixbuf
-        };
-        uni_dragger_paint_image (UNI_DRAGGER(view->tool), &opts,
-                                 gtk_widget_get_window (widget));
-    }
-
-    view->is_rendering = FALSE;
-    return TRUE;
-}
-
-/**
- * uni_image_view_fast_scroll:
- *
- * Actually scroll the views window using gdk_draw_drawable().
- * GTK_WIDGET (view)->window is guaranteed to be non-NULL in this
- * function.
- **/
-static void
-uni_image_view_fast_scroll (UniImageView * view, int delta_x, int delta_y)
-{
-    GdkWindow *drawable = gtk_widget_get_window (GTK_WIDGET (view));
-
-    int src_x, src_y;
-    int dest_x, dest_y;
-    if (delta_x < 0)
-    {
-        src_x = 0;
-        dest_x = -delta_x;
-    }
-    else
-    {
-        src_x = delta_x;
-        dest_x = 0;
-    }
-    if (delta_y < 0)
-    {
-        src_y = 0;
-        dest_y = -delta_y;
-    }
-    else
-    {
-        src_y = delta_y;
-        dest_y = 0;
-    }
-
-    /* First move the part of the image that did not become hidden or
-       shown by this operation. gdk_draw_drawable is probably very
-       fast because it does not involve sending any data to the X11
-       server.
-
-       Remember that X11 is weird shit. It does not remember how
-       windows beneath other windows look like. So if another window
-       overlaps this window, it will temporarily look corrupted. We
-       fix that later by turning on "exposures." See below. */
-
-    GdkGC *gc = gdk_gc_new (drawable);
-    Size alloc = uni_image_view_get_allocated_size (view);
-
-    gdk_gc_set_exposures (gc, TRUE);
-    gdk_draw_drawable (drawable,
-                       gc,
-                       drawable,
-                       src_x, src_y,
-                       dest_x, dest_y,
-                       alloc.width - abs (delta_x),
-                       alloc.height - abs (delta_y));
-    g_object_unref (gc);
-
-    /* If we moved in both the x and y directions, two "strips" of the
-       image becomes visible. One horizontal strip and one vertical
-       strip. */
-    GdkRectangle horiz_strip = {
-        0,
-        (delta_y < 0) ? 0 : alloc.height - abs (delta_y),
-        alloc.width,
-        abs (delta_y)
-    };
-    uni_image_view_repaint_area (view, &horiz_strip);
-
-    GdkRectangle vert_strip = {
-        (delta_x < 0) ? 0 : alloc.width - abs (delta_x),
-        0,
-        abs (delta_x),
-        alloc.height
-    };
-    uni_image_view_repaint_area (view, &vert_strip);
-
-    /* Here is where we fix the weirdness mentioned above. I do not
-     * really know why it works, but it does! */
-    GdkEvent *ev;
-    while ((ev = gdk_event_get_graphics_expose (drawable)) != NULL)
-    {
-        GdkEventExpose *expose = (GdkEventExpose *) ev;
-        int exp_count = expose->count;
-        uni_image_view_repaint_area (view, &expose->area);
-        gdk_event_free (ev);
-        if (exp_count == 0)
-            break;
-    }
-}
-
-/**
- * uni_image_view_scroll_to:
- * @offset_x: X part of the offset in zoom space coordinates.
- * @offset_y: Y part of the offset in zoom space coordinates.
- * @set_adjustments: whether to update the adjustments. Because this
- *   function is called from the adjustments callbacks, it needs to be
- *   %FALSE to prevent infinite recursion.
- * @invalidate: whether to invalidate the view or redraw immedately,
- *  see uni_image_view_set_offset()
- *
- * Set the offset of where in the image the #UniImageView should begin
- * to display image data.
- **/
-static void
-uni_image_view_scroll_to (UniImageView * view,
-                          gdouble offset_x,
-                          gdouble offset_y,
-                          gboolean set_adjustments, gboolean invalidate)
-{
-    GdkWindow *window;
-    int delta_x, delta_y;
-
-    uni_image_view_clamp_offset (view, &offset_x, &offset_y);
-
-    /* Round avoids floating point to integer conversion errors. See
-     */
-    delta_x = floor (offset_x - view->offset_x + 0.5);
-    delta_y = floor (offset_y - view->offset_y + 0.5);
-
-    /* Exit early if the scroll was smaller than one (zoom space)
-       pixel. */
-    if (delta_x == 0 && delta_y == 0)
+    if (width <= 0 || height <= 0)
         return;
 
-    view->offset_x = offset_x;
-    view->offset_y = offset_y;
-
-    window = gtk_widget_get_window (GTK_WIDGET (view));
-    if (window)
+    if (view->texture && view->fitting != UNI_FITTING_NONE)
     {
-        if (invalidate)
-            gdk_window_invalidate_rect (window, NULL, TRUE);
-        uni_image_view_fast_scroll (view, delta_x, delta_y);
+        double scale = uni_image_view_get_scale (view);
+        double zoom = MIN (width * scale / gdk_texture_get_width (view->texture),
+                           height * scale / gdk_texture_get_height (view->texture));
+
+        view->zoom = CLAMP (zoom, UNI_ZOOM_MIN,
+                            view->fitting == UNI_FITTING_NORMAL ? 1.0 : UNI_ZOOM_MAX);
     }
 
-    if (!set_adjustments)
+    configure_adjustments (view, gtk_adjustment_get_value (view->hadj),
+                           gtk_adjustment_get_value (view->vadj));
+}
+
+/*************************************************************/
+/***** Drawing ***********************************************/
+/*************************************************************/
+
+static void
+uni_image_view_snapshot (GtkWidget *widget, GtkSnapshot *snapshot)
+{
+    UniImageView *view = UNI_IMAGE_VIEW (widget);
+    graphene_rect_t area = GRAPHENE_RECT_INIT (0, 0, gtk_widget_get_width (widget),
+                                               gtk_widget_get_height (widget));
+    graphene_rect_t image;
+
+    if (view->background.alpha > 0)
+        gtk_snapshot_append_color (snapshot, &view->background, &area);
+
+    if (!view->texture)
         return;
 
-    g_signal_handlers_block_by_data (G_OBJECT (view->hadj), view);
-    g_signal_handlers_block_by_data (G_OBJECT (view->vadj), view);
-    gtk_adjustment_set_value (view->hadj, view->offset_x);
-    gtk_adjustment_set_value (view->vadj, view->offset_y);
-    g_signal_handlers_unblock_by_data (G_OBJECT (view->hadj), view);
-    g_signal_handlers_unblock_by_data (G_OBJECT (view->vadj), view);
+    get_image_rect (view, &image);
+    uni_texture_snapshot (view->texture, widget, snapshot, &image, view->smooth);
 }
 
 static void
-uni_image_view_scroll (UniImageView * view,
-                       GtkScrollType xscroll, GtkScrollType yscroll)
-{
-    GtkAdjustment *hadj = view->hadj;
-    GtkAdjustment *vadj = view->vadj;
-
-    gdouble h_step = gtk_adjustment_get_step_increment (hadj);
-    gdouble v_step = gtk_adjustment_get_step_increment (vadj);
-    gdouble h_page = gtk_adjustment_get_page_increment (hadj);
-    gdouble v_page = gtk_adjustment_get_page_increment (vadj);
-
-    int xstep = 0;
-    if (xscroll == GTK_SCROLL_STEP_LEFT)
-        xstep = -h_step;
-    else if (xscroll == GTK_SCROLL_STEP_RIGHT)
-        xstep = h_step;
-    else if (xscroll == GTK_SCROLL_PAGE_LEFT)
-        xstep = -h_page;
-    else if (xscroll == GTK_SCROLL_PAGE_RIGHT)
-        xstep = h_page;
-
-    int ystep = 0;
-    if (yscroll == GTK_SCROLL_STEP_UP)
-        ystep = -v_step;
-    else if (yscroll == GTK_SCROLL_STEP_DOWN)
-        ystep = v_step;
-    else if (yscroll == GTK_SCROLL_PAGE_UP)
-        ystep = -v_page;
-    else if (yscroll == GTK_SCROLL_PAGE_DOWN)
-        ystep = v_page;
-    
-    uni_image_view_scroll_to (view,
-                              view->offset_x + xstep,
-                              view->offset_y + ystep, TRUE, FALSE);
-}
-
-/*************************************************************/
-/***** Private signal handlers *******************************/
-/*************************************************************/
-static void
-uni_image_view_realize (GtkWidget * widget)
+uni_image_view_measure (GtkWidget *widget, GtkOrientation orientation, int for_size,
+                        int *minimum, int *natural, int *minimum_baseline,
+                        int *natural_baseline)
 {
     UniImageView *view = UNI_IMAGE_VIEW (widget);
-    gtk_widget_set_realized(widget, TRUE);
 
-    GtkAllocation allocation;
-    gtk_widget_get_allocation (widget, &allocation);
-
-    GdkWindowAttr attrs;
-    attrs.window_type = GDK_WINDOW_CHILD;
-    attrs.x = allocation.x;
-    attrs.y = allocation.y;
-    attrs.width = allocation.width;
-    attrs.height = allocation.height;
-    attrs.wclass = GDK_INPUT_OUTPUT;
-    attrs.visual = gtk_widget_get_visual (widget);
-    attrs.colormap = gtk_widget_get_colormap (widget);
-    attrs.event_mask = (gtk_widget_get_events (widget)
-                        | GDK_EXPOSURE_MASK
-                        | GDK_BUTTON_MOTION_MASK
-                        | GDK_BUTTON_PRESS_MASK
-                        | GDK_BUTTON_RELEASE_MASK | GDK_POINTER_MOTION_MASK);
-
-    int attr_mask = (GDK_WA_X | GDK_WA_Y | GDK_WA_VISUAL | GDK_WA_COLORMAP);
-    GdkWindow *parent = gtk_widget_get_parent_window (widget);
-
-    GdkWindow *window = gdk_window_new (parent, &attrs, attr_mask);
-    gtk_widget_set_window (widget, window);
-    gdk_window_set_user_data (window, view);
-
-    GtkStyle *style = gtk_widget_get_style (widget);
-    style = gtk_style_attach (style, window);
-    gtk_widget_set_style (widget, style);
-    gtk_style_set_background (style, window, GTK_STATE_NORMAL);
-
-    view->void_cursor = gdk_cursor_new (GDK_ARROW);
+    *minimum = 0;
+    *natural = orientation == GTK_ORIENTATION_HORIZONTAL ? view->request_width
+                                                         : view->request_height;
 }
 
 static void
-uni_image_view_unrealize (GtkWidget * widget)
+uni_image_view_size_allocate (GtkWidget *widget, int width, int height, int baseline)
 {
-    UniImageView *view = UNI_IMAGE_VIEW (widget);
-    gdk_cursor_unref (view->void_cursor);
+    update_layout (UNI_IMAGE_VIEW (widget));
+}
+
+static void
+uni_image_view_realize (GtkWidget *widget)
+{
+    GTK_WIDGET_CLASS (uni_image_view_parent_class)->realize (widget);
+    g_signal_connect_object (gtk_native_get_surface (gtk_widget_get_native (widget)),
+                             "notify::scale", G_CALLBACK (gtk_widget_queue_allocate),
+                             widget, G_CONNECT_SWAPPED);
+}
+
+static void
+uni_image_view_unrealize (GtkWidget *widget)
+{
+    g_signal_handlers_disconnect_by_func (gtk_native_get_surface (gtk_widget_get_native (widget)),
+                                          gtk_widget_queue_allocate, widget);
     GTK_WIDGET_CLASS (uni_image_view_parent_class)->unrealize (widget);
 }
 
+/*************************************************************/
+/***** Animation *********************************************/
+/*************************************************************/
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+
 static void
-uni_image_view_size_allocate (GtkWidget * widget, GtkAllocation * alloc)
+show_frame (UniImageView *view)
 {
-    UniImageView *view = UNI_IMAGE_VIEW (widget);
-    gtk_widget_set_allocation (widget, alloc);
+    GdkPixbuf *frame = gdk_pixbuf_animation_iter_get_pixbuf (view->iter);
+    GdkPixbuf *copy = gdk_pixbuf_copy (frame);  /* loaders reuse the frame's memory */
 
-    if (view->pixbuf && view->fitting != UNI_FITTING_NONE)
-        uni_image_view_zoom_to_fit (view, TRUE);
+    if (!copy)
+        return;
 
-    uni_image_view_clamp_offset (view, &view->offset_x, &view->offset_y);
-
-    uni_image_view_update_adjustments (view);
-
-    if (gtk_widget_get_realized (widget))
-        gdk_window_move_resize (gtk_widget_get_window (widget),
-                                alloc->x, alloc->y,
-                                alloc->width, alloc->height);
+    uni_pixbuf_add_levels (copy);
+    g_clear_object (&view->texture);
+    view->texture = uni_texture_new (copy);
+    g_object_unref (copy);
+    gtk_widget_queue_draw (GTK_WIDGET (view));
 }
 
-static int
-uni_image_view_expose (GtkWidget * widget, GdkEventExpose * ev)
+static gboolean advance_frame (gpointer data);
+
+static void
+schedule_frame (UniImageView *view)
 {
-    return uni_image_view_repaint_area (UNI_IMAGE_VIEW (widget), &ev->area);
+    int delay = gdk_pixbuf_animation_iter_get_delay_time (view->iter);
+
+    /* Negative after the last frame of an animation that doesn't loop */
+    if (delay >= 0)
+        view->anim_source = g_timeout_add (MAX (delay, 10), advance_frame, view);
 }
 
-static int
-uni_image_view_button_press (GtkWidget * widget, GdkEventButton * ev)
+/* The animation has its own clock, which stands still while it is paused. */
+static gboolean
+advance_clock (UniImageView *view)
 {
-    gtk_widget_grab_focus(widget);
-    UniImageView *view = UNI_IMAGE_VIEW (widget);
-    VnrWindow *vnr_win = VNR_WINDOW(gtk_widget_get_toplevel(widget));
-    g_assert(gtk_widget_is_toplevel(GTK_WIDGET(vnr_win)));
+    int delay = gdk_pixbuf_animation_iter_get_delay_time (view->iter);
 
-    if(ev->type == GDK_2BUTTON_PRESS && ev->button == 1 && vnr_win->prefs->behavior_click == VNR_PREFS_CLICK_FULLSCREEN)
-    {
-        vnr_window_toggle_fullscreen(vnr_win);
-        return 1;
-    }
-    else if(ev->type == GDK_2BUTTON_PRESS && ev->button == 1 && vnr_win->prefs->behavior_click == VNR_PREFS_CLICK_NEXT)
-    {
-        int width = gdk_window_get_width(gtk_widget_get_window(widget));
-
-        if(ev->x/width < 0.5)
-            vnr_window_prev(vnr_win);
-        else
-            vnr_window_next(vnr_win, TRUE);
-
-        return 1;
-    }
-    else if (ev->type == GDK_BUTTON_PRESS && ev->button == 1)
-    {
-        return uni_dragger_button_press (UNI_DRAGGER(view->tool), ev);
-    }
-    else if (ev->type == GDK_2BUTTON_PRESS && ev->button == 1)
-    {
-        if (view->fitting == UNI_FITTING_FULL ||
-            (view->fitting == UNI_FITTING_NORMAL && view->zoom != 1.0))
-            uni_image_view_set_zoom_with_center (view, 1., ev->x, ev->y,
-                                                 FALSE);
-        else
-            uni_image_view_set_fitting (view, UNI_FITTING_FULL);
-        return 1;
-    }
-    else if(ev->type == GDK_BUTTON_PRESS && ev->button == 3)
-    {
-        gtk_menu_popup(GTK_MENU(VNR_WINDOW(gtk_widget_get_toplevel (widget))->popup_menu),
-                NULL, NULL, NULL, NULL, ev->button,
-                gtk_get_current_event_time());
-
-    }
-    else if(ev->type == GDK_BUTTON_PRESS && ev->button == 8)
-    {
-        vnr_window_prev(vnr_win);
-    }
-    else if(ev->type == GDK_BUTTON_PRESS && ev->button == 9)
-    {
-        vnr_window_next(vnr_win, TRUE);
-    }
-    return 0;
-}
-
-static int
-uni_image_view_button_release (GtkWidget * widget, GdkEventButton * ev)
-{
-    UniImageView *view = UNI_IMAGE_VIEW (widget);
-    return uni_dragger_button_release (UNI_DRAGGER(view->tool), ev);
-}
-
-static int
-uni_image_view_motion_notify (GtkWidget * widget, GdkEventMotion * ev)
-{
-    UniImageView *view = UNI_IMAGE_VIEW (widget);
-    if (view->is_rendering)
+    if (delay < 0)
         return FALSE;
-    return uni_dragger_motion_notify (UNI_DRAGGER(view->tool), ev);
+    g_time_val_add (&view->anim_time, MAX (delay, 10) * 1000);
+    return gdk_pixbuf_animation_iter_advance (view->iter, &view->anim_time);
 }
 
 static gboolean
-uni_image_view_hadj_changed_cb (GObject * adj, UniImageView * view)
+advance_frame (gpointer data)
 {
-    int offset_x;
-    offset_x = gtk_adjustment_get_value (GTK_ADJUSTMENT (adj));
-    uni_image_view_scroll_to (view, offset_x, view->offset_y, FALSE, FALSE);
-    return FALSE;
+    UniImageView *view = data;
+
+    view->anim_source = 0;
+    if (advance_clock (view))
+        show_frame (view);
+    schedule_frame (view);
+    return G_SOURCE_REMOVE;
 }
 
-static gboolean
-uni_image_view_vadj_changed_cb (GObject * adj, UniImageView * view)
+void
+uni_image_view_toggle_running (UniImageView *view)
 {
-    int offset_y;
-    offset_y = gtk_adjustment_get_value (GTK_ADJUSTMENT (adj));
-    uni_image_view_scroll_to (view, view->offset_x, offset_y, FALSE, FALSE);
-    return FALSE;
+    if (view->anim_source)
+        g_clear_handle_id (&view->anim_source, g_source_remove);
+    else if (view->iter)
+        schedule_frame (view);
 }
 
-static int
-uni_image_view_scroll_event (GtkWidget * widget, GdkEventScroll * ev)
+void
+uni_image_view_step (UniImageView *view)
 {
-    gdouble zoom;
-    UniImageView *view = UNI_IMAGE_VIEW (widget);
-    VnrWindow *vnr_win = VNR_WINDOW(gtk_widget_get_toplevel(widget));
-    g_assert(gtk_widget_is_toplevel(GTK_WIDGET(vnr_win)));
-
-    /* Horizontal scroll left is equivalent to scroll up and right is
-     * like scroll down. No idea if that is correct -- I have no input
-     * device that can do horizontal scrolls. */
-    
-	if (vnr_win->prefs->behavior_wheel == VNR_PREFS_WHEEL_ZOOM || (ev->state & GDK_CONTROL_MASK) != 0)
-	{
-        switch (ev->direction)
-        {
-            case GDK_SCROLL_LEFT: 
-                // In Zoom mode left/right scroll is used for navigation
-                vnr_window_prev(vnr_win); 
-                break;
-            case GDK_SCROLL_RIGHT: 
-                vnr_window_next(vnr_win, TRUE); 
-                break;
-            case GDK_SCROLL_UP:
-                if( ev->state & GDK_SHIFT_MASK ) {
-                    vnr_window_prev(vnr_win);
-                } else {
-                    zoom = CLAMP (view->zoom * UNI_ZOOM_STEP, UNI_ZOOM_MIN, UNI_ZOOM_MAX);
-                    uni_image_view_set_zoom_with_center (view, zoom, ev->x, ev->y, FALSE);
-                }
-                break;
-            default:
-                if( ev->state & GDK_SHIFT_MASK ) {
-                    vnr_window_next(vnr_win, TRUE);
-                } else {
-                    zoom = CLAMP (view->zoom / UNI_ZOOM_STEP, UNI_ZOOM_MIN, UNI_ZOOM_MAX);
-                    uni_image_view_set_zoom_with_center (view, zoom, ev->x, ev->y, FALSE);
-                }
-        }
-
-	}
-	else if(vnr_win->prefs->behavior_wheel == VNR_PREFS_WHEEL_NAVIGATE)
-	{
-        switch (ev->direction)
-        {
-            case GDK_SCROLL_LEFT:
-                zoom = CLAMP (view->zoom * UNI_ZOOM_STEP, UNI_ZOOM_MIN, UNI_ZOOM_MAX);
-                uni_image_view_set_zoom_with_center (view, zoom, ev->x, ev->y, FALSE);
-                break;
-
-            case GDK_SCROLL_RIGHT:
-                zoom = CLAMP (view->zoom / UNI_ZOOM_STEP, UNI_ZOOM_MIN, UNI_ZOOM_MAX);
-                uni_image_view_set_zoom_with_center (view, zoom, ev->x, ev->y, FALSE);
-                break;
-
-            case GDK_SCROLL_UP:
-                if( ev->state & GDK_SHIFT_MASK )
-                {
-                    zoom = CLAMP (view->zoom * UNI_ZOOM_STEP, UNI_ZOOM_MIN, UNI_ZOOM_MAX);
-                    uni_image_view_set_zoom_with_center (view, zoom, ev->x, ev->y, FALSE);
-                }
-                else
-                    vnr_window_prev(vnr_win);
-
-                break;
-
-            default:
-                if( ev->state & GDK_SHIFT_MASK )
-                {
-                    zoom = CLAMP (view->zoom / UNI_ZOOM_STEP, UNI_ZOOM_MIN, UNI_ZOOM_MAX);
-                    uni_image_view_set_zoom_with_center (view, zoom, ev->x, ev->y, FALSE);
-                }
-                else
-                    vnr_window_next(vnr_win, TRUE);
-        }
-	}
-	else
-	{
-		switch (ev->direction) 
-		{
-			case GDK_SCROLL_LEFT: 
-                uni_image_view_scroll (view, GTK_SCROLL_PAGE_LEFT, GTK_SCROLL_NONE); 
-                break;
-			case GDK_SCROLL_RIGHT: 
-                uni_image_view_scroll (view, GTK_SCROLL_PAGE_RIGHT, GTK_SCROLL_NONE);
-                break;
-            case GDK_SCROLL_UP:
-                if( ev->state & GDK_SHIFT_MASK )
-                    uni_image_view_scroll (view, GTK_SCROLL_PAGE_LEFT, GTK_SCROLL_NONE);
-                else
-                    uni_image_view_scroll (view, GTK_SCROLL_NONE, GTK_SCROLL_PAGE_UP);
-                break;
-            default:
-                if( ev->state & GDK_SHIFT_MASK )
-                    uni_image_view_scroll (view, GTK_SCROLL_PAGE_RIGHT, GTK_SCROLL_NONE);
-                else
-                    uni_image_view_scroll (view, GTK_SCROLL_NONE, GTK_SCROLL_PAGE_DOWN);
-		}
-	}
-
-    return TRUE;
+    g_clear_handle_id (&view->anim_source, g_source_remove);
+    if (view->iter && advance_clock (view))
+        show_frame (view);
 }
 
 static void
-uni_image_view_set_scroll_adjustments (UniImageView * view,
-                                       GtkAdjustment * hadj,
-                                       GtkAdjustment * vadj)
+clear_image (UniImageView *view)
 {
-    if (hadj && view->hadj && view->hadj != hadj)
-    {
-        g_signal_handlers_disconnect_by_data (G_OBJECT (view->hadj), view);
-        g_object_unref (view->hadj);
-        g_signal_connect (G_OBJECT (hadj),
-                          "value_changed",
-                          G_CALLBACK (uni_image_view_hadj_changed_cb), view);
-        view->hadj = hadj;
-        g_object_ref_sink (view->hadj);
-    }
-    if (vadj && view->vadj && view->vadj != vadj)
-    {
-        g_signal_handlers_disconnect_by_data (G_OBJECT (view->vadj), view);
-        g_object_unref (view->vadj);
-        g_signal_connect (G_OBJECT (vadj),
-                          "value_changed",
-                          G_CALLBACK (uni_image_view_vadj_changed_cb), view);
-        view->vadj = vadj;
-        g_object_ref_sink (view->vadj);
-    }
+    g_clear_handle_id (&view->anim_source, g_source_remove);
+    g_clear_object (&view->iter);
+    g_clear_object (&view->anim);
+    g_clear_object (&view->texture);
 }
 
+/* Both setters keep the fitting mode and zoom. */
+void
+uni_image_view_set_animation (UniImageView *view, GdkPixbufAnimation *anim)
+{
+    clear_image (view);
+    view->anim = g_object_ref (anim);
+    g_get_current_time (&view->anim_time);
+    view->iter = gdk_pixbuf_animation_get_iter (anim, &view->anim_time);
+    show_frame (view);
+    schedule_frame (view);
+    update_layout (view);
+}
+
+G_GNUC_END_IGNORE_DEPRECATIONS
+
+void
+uni_image_view_set_texture (UniImageView *view, GdkTexture *texture)
+{
+    clear_image (view);
+    if (texture)
+        view->texture = g_object_ref (texture);
+    gtk_widget_queue_draw (GTK_WIDGET (view));
+    update_layout (view);
+}
+
+GdkTexture *
+uni_image_view_get_texture (UniImageView *view)
+{
+    return view->texture;
+}
+
+/*************************************************************/
+/***** Zooming and scrolling *********************************/
+/*************************************************************/
+
+double
+uni_image_view_get_zoom (UniImageView *view)
+{
+    return view->zoom;
+}
+
+/* Zooms while keeping the point of the image at @x, @y in place */
+void
+uni_image_view_set_zoom_at (UniImageView *view, double zoom, double x, double y)
+{
+    graphene_rect_t image;
+    double width, height, fraction_x, fraction_y;
+
+    view->fitting = UNI_FITTING_NONE;
+    zoom = CLAMP (zoom, UNI_ZOOM_MIN, UNI_ZOOM_MAX);
+
+    if (!view->texture || gtk_widget_get_width (GTK_WIDGET (view)) <= 0)
+    {
+        view->zoom = zoom;
+        return;
+    }
+
+    get_image_rect (view, &image);
+    fraction_x = CLAMP ((x - image.origin.x) / image.size.width, 0, 1);
+    fraction_y = CLAMP ((y - image.origin.y) / image.size.height, 0, 1);
+
+    view->zoom = zoom;
+    get_zoomed_size (view, zoom, &width, &height);
+    configure_adjustments (view, fraction_x * width - x, fraction_y * height - y);
+}
+
+void
+uni_image_view_set_zoom (UniImageView *view, double zoom)
+{
+    uni_image_view_set_zoom_at (view, zoom,
+                                gtk_widget_get_width (GTK_WIDGET (view)) / 2.0,
+                                gtk_widget_get_height (GTK_WIDGET (view)) / 2.0);
+}
+
+UniFittingMode
+uni_image_view_get_fitting (UniImageView *view)
+{
+    return view->fitting;
+}
+
+void
+uni_image_view_set_fitting (UniImageView *view, UniFittingMode fitting)
+{
+    view->fitting = fitting;
+    update_layout (view);
+}
+
+/* Whether all of the image is visible */
+gboolean
+uni_image_view_fits (UniImageView *view)
+{
+    double width, height;
+
+    get_zoomed_size (view, view->zoom, &width, &height);
+    return !is_bigger (view, width, gtk_widget_get_width (GTK_WIDGET (view)))
+           && !is_bigger (view, height, gtk_widget_get_height (GTK_WIDGET (view)));
+}
+
+void
+uni_image_view_scroll_by (UniImageView *view, double dx, double dy)
+{
+    gtk_adjustment_set_value (view->hadj, gtk_adjustment_get_value (view->hadj) + dx);
+    gtk_adjustment_set_value (view->vadj, gtk_adjustment_get_value (view->vadj) + dy);
+}
+
+/* The visible part of the image, as fractions of its size */
+void
+uni_image_view_get_viewport (UniImageView *view, graphene_rect_t *part)
+{
+    double width, height;
+    double available_w = gtk_widget_get_width (GTK_WIDGET (view));
+    double available_h = gtk_widget_get_height (GTK_WIDGET (view));
+
+    get_zoomed_size (view, view->zoom, &width, &height);
+    if (width <= 0 || height <= 0)
+    {
+        graphene_rect_init (part, 0, 0, 1, 1);
+        return;
+    }
+    graphene_rect_init (part,
+                        gtk_adjustment_get_value (view->hadj) / width,
+                        gtk_adjustment_get_value (view->vadj) / height,
+                        MIN (available_w / width, 1), MIN (available_h / height, 1));
+}
+
+/* Scrolls a point, given as fractions of the image size, to the middle */
+void
+uni_image_view_center_on (UniImageView *view, double x, double y)
+{
+    double width, height;
+
+    get_zoomed_size (view, view->zoom, &width, &height);
+    gtk_adjustment_set_value (view->hadj,
+                              x * width - gtk_widget_get_width (GTK_WIDGET (view)) / 2.0);
+    gtk_adjustment_set_value (view->vadj,
+                              y * height - gtk_widget_get_height (GTK_WIDGET (view)) / 2.0);
+}
+
+static void
+drag_begin_cb (GtkGestureDrag *gesture, double x, double y, UniImageView *view)
+{
+    view->drag_x = gtk_adjustment_get_value (view->hadj);
+    view->drag_y = gtk_adjustment_get_value (view->vadj);
+}
+
+static void
+drag_update_cb (GtkGestureDrag *gesture, double dx, double dy, UniImageView *view)
+{
+    /* Dragging an image that can't be scrolled drags the file instead */
+    if (uni_image_view_fits (view)
+        || (fabs (dx) < 1 && fabs (dy) < 1))
+        return;
+
+    if (gtk_event_controller_get_current_event_state (GTK_EVENT_CONTROLLER (gesture))
+        & GDK_BUTTON1_MASK)
+        gtk_widget_set_cursor_from_name (GTK_WIDGET (view), "grabbing");
+    gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+    gtk_adjustment_set_value (view->hadj, view->drag_x - dx);
+    gtk_adjustment_set_value (view->vadj, view->drag_y - dy);
+}
+
+static void
+drag_end_cb (GtkGestureDrag *gesture, double dx, double dy, UniImageView *view)
+{
+    if (dx != 0 || dy != 0)
+        gtk_widget_set_cursor (GTK_WIDGET (view), NULL);
+}
+
+/*************************************************************/
+/***** Appearance ********************************************/
+/*************************************************************/
+
+void
+uni_image_view_set_smooth (UniImageView *view, gboolean smooth)
+{
+    view->smooth = smooth;
+    gtk_widget_queue_draw (GTK_WIDGET (view));
+}
+
+/* NULL restores the background of the theme */
+void
+uni_image_view_set_background (UniImageView *view, const GdkRGBA *color)
+{
+    view->background = color ? *color : (GdkRGBA) { 0, 0, 0, 0 };
+    gtk_widget_queue_draw (GTK_WIDGET (view));
+}
+
+/* Asks for enough space to show the image at 100%, up to a maximum */
+void
+uni_image_view_request_size (UniImageView *view, int max_width, int max_height)
+{
+    double width, height, shrink;
+
+    get_zoomed_size (view, 1.0, &width, &height);
+    if (width <= 0 || height <= 0)
+        return;
+
+    shrink = MIN (1.0, MIN (max_width / width, max_height / height));
+    view->request_width = MAX (ceil (width * shrink), 1);
+    view->request_height = MAX (ceil (height * shrink), 1);
+    gtk_widget_queue_resize (GTK_WIDGET (view));
+}
 
 /*************************************************************/
 /***** Stuff that deals with the type ************************/
 /*************************************************************/
+
 static void
-uni_image_view_init (UniImageView * view)
+set_adjustment (UniImageView *view, GtkAdjustment **target, GtkAdjustment *adjustment)
 {
-    gtk_widget_set_can_focus (GTK_WIDGET(view), TRUE);
-
-    view->interp = GDK_INTERP_BILINEAR;
-    view->fitting = UNI_FITTING_NORMAL;
-    view->pixbuf = NULL;
-    view->zoom = 1.0;
-    view->offset_x = 0.0;
-    view->offset_y = 0.0;
-    view->is_rendering = FALSE;
-    view->show_cursor = TRUE;
-    view->void_cursor = NULL;
-    view->tool = G_OBJECT (uni_dragger_new ((GtkWidget *) view));
-
-    view->hadj = GTK_ADJUSTMENT (gtk_adjustment_new (0.0, 1.0, 0.0,
-                                                     1.0, 1.0, 1.0));
-    view->vadj = GTK_ADJUSTMENT (gtk_adjustment_new (0.0, 1.0, 0.0,
-                                                     1.0, 1.0, 1.0));
-    g_object_ref_sink (view->hadj);
-    g_object_ref_sink (view->vadj);
-
-    GtkWidget *widget = (GtkWidget *) view;
-    GtkAllocation allocation;
-    gtk_widget_get_allocation (widget, &allocation);
-    allocation.width = 0;
-    allocation.height = 0;
-    gtk_widget_set_allocation (widget, &allocation);
+    if (adjustment && *target == adjustment)
+        return;
+    if (*target)
+    {
+        g_signal_handlers_disconnect_by_func (*target, gtk_widget_queue_draw, view);
+        g_object_unref (*target);
+    }
+    if (!adjustment)
+        adjustment = gtk_adjustment_new (0, 0, 0, 0, 0, 0);
+    *target = g_object_ref_sink (adjustment);
+    g_signal_connect_swapped (adjustment, "value-changed",
+                              G_CALLBACK (gtk_widget_queue_draw), view);
 }
 
 static void
-uni_image_view_finalize (GObject * object)
+uni_image_view_set_property (GObject *object, guint id, const GValue *value, GParamSpec *pspec)
 {
     UniImageView *view = UNI_IMAGE_VIEW (object);
+
+    switch (id)
+    {
+        case PROP_HADJUSTMENT:
+            set_adjustment (view, &view->hadj, g_value_get_object (value));
+            break;
+        case PROP_VADJUSTMENT:
+            set_adjustment (view, &view->vadj, g_value_get_object (value));
+            break;
+        case PROP_HSCROLL_POLICY:
+        case PROP_VSCROLL_POLICY:
+            break;
+        default:
+            G_OBJECT_WARN_INVALID_PROPERTY_ID (object, id, pspec);
+    }
+}
+
+static void
+uni_image_view_get_property (GObject *object, guint id, GValue *value, GParamSpec *pspec)
+{
+    UniImageView *view = UNI_IMAGE_VIEW (object);
+
+    switch (id)
+    {
+        case PROP_HADJUSTMENT:
+            g_value_set_object (value, view->hadj);
+            break;
+        case PROP_VADJUSTMENT:
+            g_value_set_object (value, view->vadj);
+            break;
+        case PROP_HSCROLL_POLICY:
+        case PROP_VSCROLL_POLICY:
+            g_value_set_enum (value, GTK_SCROLL_NATURAL);
+            break;
+        default:
+            G_OBJECT_WARN_INVALID_PROPERTY_ID (object, id, pspec);
+    }
+}
+
+static void
+uni_image_view_dispose (GObject *object)
+{
+    UniImageView *view = UNI_IMAGE_VIEW (object);
+
+    clear_image (view);
     if (view->hadj)
-    {
-        g_signal_handlers_disconnect_by_data (G_OBJECT (view->hadj), view);
-        g_object_unref (view->hadj);
-        view->hadj = NULL;
-    }
+        g_signal_handlers_disconnect_by_data (view->hadj, view);
     if (view->vadj)
-    {
-        g_signal_handlers_disconnect_by_data (G_OBJECT (view->vadj), view);
-        g_object_unref (view->vadj);
-        view->vadj = NULL;
-    }
-    if (view->pixbuf)
-    {
-        g_object_unref (view->pixbuf);
-        view->pixbuf = NULL;
-    }
-    g_object_unref (view->tool);
-    /* Chain up. */
-    G_OBJECT_CLASS (uni_image_view_parent_class)->finalize (object);
+        g_signal_handlers_disconnect_by_data (view->vadj, view);
+    g_clear_object (&view->hadj);
+    g_clear_object (&view->vadj);
+    G_OBJECT_CLASS (uni_image_view_parent_class)->dispose (object);
 }
 
 static void
-uni_image_view_init_signals (UniImageViewClass * klass)
+uni_image_view_class_init (UniImageViewClass *klass)
 {
-    uni_image_view_signals[SET_ZOOM] =
-        g_signal_new ("set_zoom",
-                      G_TYPE_FROM_CLASS (klass),
-                      G_SIGNAL_RUN_LAST | G_SIGNAL_ACTION,
-                      G_STRUCT_OFFSET (UniImageViewClass, set_zoom),
-                      NULL, NULL,
-                      g_cclosure_marshal_VOID__DOUBLE,
-                      G_TYPE_NONE, 1, G_TYPE_DOUBLE);
-    uni_image_view_signals[ZOOM_IN] =
-        g_signal_new ("zoom_in",
-                      G_TYPE_FROM_CLASS (klass),
-                      G_SIGNAL_RUN_LAST | G_SIGNAL_ACTION,
-                      G_STRUCT_OFFSET (UniImageViewClass, zoom_in),
-                      NULL, NULL,
-                      g_cclosure_marshal_VOID__VOID, G_TYPE_NONE, 0);
-    uni_image_view_signals[ZOOM_OUT] =
-        g_signal_new ("zoom_out",
-                      G_TYPE_FROM_CLASS (klass),
-                      G_SIGNAL_RUN_LAST | G_SIGNAL_ACTION,
-                      G_STRUCT_OFFSET (UniImageViewClass, zoom_out),
-                      NULL, NULL,
-                      g_cclosure_marshal_VOID__VOID, G_TYPE_NONE, 0);
-    uni_image_view_signals[SET_FITTING] =
-        g_signal_new ("set_fitting",
-                      G_TYPE_FROM_CLASS (klass),
-                      G_SIGNAL_RUN_LAST | G_SIGNAL_ACTION,
-                      G_STRUCT_OFFSET (UniImageViewClass, set_fitting),
-                      NULL, NULL,
-                      g_cclosure_marshal_VOID__ENUM,
-                      G_TYPE_NONE, 1, G_TYPE_INT);
-    uni_image_view_signals[SCROLL] =
-        g_signal_new ("scroll",
-                      G_TYPE_FROM_CLASS (klass),
-                      G_SIGNAL_RUN_LAST | G_SIGNAL_ACTION,
-                      G_STRUCT_OFFSET (UniImageViewClass, scroll),
-                      NULL, NULL,
-                      uni_marshal_VOID__ENUM_ENUM,
-                      G_TYPE_NONE,
-                      2, GTK_TYPE_SCROLL_TYPE, GTK_TYPE_SCROLL_TYPE);
-    uni_image_view_signals[ZOOM_CHANGED] =
-        g_signal_new ("zoom_changed",
-                      G_TYPE_FROM_CLASS (klass),
-                      G_SIGNAL_RUN_LAST,
-                      0,
-                      NULL, NULL,
-                      g_cclosure_marshal_VOID__VOID, G_TYPE_NONE, 0);
-    /**
-     * UniImageView::pixbuf-changed:
-     * @view: The view that emitted the signal.
-     *
-     * The ::pixbuf-changed signal is emitted when the pixbuf the
-     * image view shows is changed and when its image data is changed.
-     * Listening to this signal is useful if you, for example, have a
-     * label that displays the width and height of the pixbuf in the
-     * view.
-     **/
-    uni_image_view_signals[PIXBUF_CHANGED] =
-        g_signal_new ("pixbuf_changed",
-                      G_TYPE_FROM_CLASS (klass),
-                      G_SIGNAL_RUN_LAST,
-                      G_STRUCT_OFFSET (UniImageViewClass, pixbuf_changed),
-                      NULL, NULL,
-                      g_cclosure_marshal_VOID__VOID, G_TYPE_NONE, 0);
-}
+    GObjectClass *object_class = G_OBJECT_CLASS (klass);
+    GtkWidgetClass *widget_class = GTK_WIDGET_CLASS (klass);
 
-static void
-uni_image_view_class_init (UniImageViewClass * klass)
-{
-    uni_image_view_init_signals (klass);
+    object_class->set_property = uni_image_view_set_property;
+    object_class->get_property = uni_image_view_get_property;
+    object_class->dispose = uni_image_view_dispose;
 
-    GObjectClass *object_class = (GObjectClass *) klass;
-    object_class->finalize = uni_image_view_finalize;
-
-    GtkWidgetClass *widget_class = (GtkWidgetClass *) klass;
-    widget_class->button_press_event = uni_image_view_button_press;
-    widget_class->button_release_event = uni_image_view_button_release;
-    widget_class->expose_event = uni_image_view_expose;
-    widget_class->motion_notify_event = uni_image_view_motion_notify;
-    widget_class->realize = uni_image_view_realize;
-    widget_class->scroll_event = uni_image_view_scroll_event;
+    widget_class->snapshot = uni_image_view_snapshot;
+    widget_class->measure = uni_image_view_measure;
     widget_class->size_allocate = uni_image_view_size_allocate;
+    widget_class->realize = uni_image_view_realize;
     widget_class->unrealize = uni_image_view_unrealize;
 
-    klass->set_zoom = uni_image_view_set_zoom;
-    klass->zoom_in = uni_image_view_zoom_in;
-    klass->zoom_out = uni_image_view_zoom_out;
-    klass->set_fitting = uni_image_view_set_fitting;
-    klass->scroll = uni_image_view_scroll;
-    klass->pixbuf_changed = NULL;
+    g_object_class_override_property (object_class, PROP_HADJUSTMENT, "hadjustment");
+    g_object_class_override_property (object_class, PROP_VADJUSTMENT, "vadjustment");
+    g_object_class_override_property (object_class, PROP_HSCROLL_POLICY, "hscroll-policy");
+    g_object_class_override_property (object_class, PROP_VSCROLL_POLICY, "vscroll-policy");
 
-    /**
-     * UniImageView::set-scroll-adjustments
-     *
-     * Do we really need this signal? It should be intrinsic to the
-     * GtkWidget class, shouldn't it?
-     **/
-    widget_class->set_scroll_adjustments_signal =
-        g_signal_new ("set_scroll_adjustments",
-                      G_TYPE_FROM_CLASS (klass),
-                      G_SIGNAL_RUN_LAST,
-                      G_STRUCT_OFFSET (UniImageViewClass,
-                                       set_scroll_adjustments),
-                      NULL, NULL,
-                      uni_marshal_VOID__POINTER_POINTER,
-                      G_TYPE_NONE,
-                      2, GTK_TYPE_ADJUSTMENT, GTK_TYPE_ADJUSTMENT);
-    klass->set_scroll_adjustments = uni_image_view_set_scroll_adjustments;
+    /* The zoom or the visible area may be different now. This can be emitted
+     * during size allocation, so handlers must not touch other widgets. */
+    signals[VIEW_CHANGED] = g_signal_new ("view-changed", G_TYPE_FROM_CLASS (klass),
+                                          G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
+                                          G_TYPE_NONE, 0);
 
-    /* Add keybindings. */
-    GtkBindingSet *binding_set = gtk_binding_set_by_class (klass);
-
-    /* Set zoom. */
-    gtk_binding_entry_add_signal (binding_set, GDK_KEY_1, 0,
-                                  "set_zoom", 1, G_TYPE_DOUBLE, 1.0);
-    gtk_binding_entry_add_signal (binding_set, GDK_KEY_2, 0,
-                                  "set_zoom", 1, G_TYPE_DOUBLE, 2.0);
-    gtk_binding_entry_add_signal (binding_set, GDK_KEY_3, 0,
-                                  "set_zoom", 1, G_TYPE_DOUBLE, 3.0);
-    gtk_binding_entry_add_signal (binding_set, GDK_KEY_KP_1, 0,
-                                  "set_zoom", 1, G_TYPE_DOUBLE, 1.0);
-    gtk_binding_entry_add_signal (binding_set, GDK_KEY_KP_2, 0,
-                                  "set_zoom", 1, G_TYPE_DOUBLE, 2.0);
-    gtk_binding_entry_add_signal (binding_set, GDK_KEY_KP_3, 0,
-                                  "set_zoom", 1, G_TYPE_DOUBLE, 3.0);
-
-    /* Zoom in */
-    gtk_binding_entry_add_signal (binding_set, GDK_KEY_plus, 0, "zoom_in", 0);
-    gtk_binding_entry_add_signal (binding_set, GDK_KEY_equal, 0, "zoom_in", 0);
-    gtk_binding_entry_add_signal (binding_set, GDK_KEY_KP_Add, 0, "zoom_in", 0);
-
-    /* Zoom out */
-    gtk_binding_entry_add_signal (binding_set, GDK_KEY_minus, 0, "zoom_out", 0);
-    gtk_binding_entry_add_signal (binding_set, GDK_KEY_KP_Subtract, 0,
-                                  "zoom_out", 0);
-
-    /* Set fitting */
-    gtk_binding_entry_add_signal (binding_set, GDK_KEY_f, 0,
-                                  "set_fitting", 1, G_TYPE_ENUM, UNI_FITTING_FULL);
-    gtk_binding_entry_add_signal (binding_set, GDK_KEY_0, 0,
-                                  "set_fitting", 1, G_TYPE_ENUM, UNI_FITTING_FULL);
-    gtk_binding_entry_add_signal (binding_set, GDK_KEY_KP_0, 0,
-                                  "set_fitting", 1, G_TYPE_ENUM, UNI_FITTING_FULL);
-
-    /* Unmodified scrolling */
-    gtk_binding_entry_add_signal (binding_set, GDK_KEY_Right, 0,
-                                  "scroll", 2,
-                                  GTK_TYPE_SCROLL_TYPE,
-                                  GTK_SCROLL_STEP_RIGHT,
-                                  GTK_TYPE_SCROLL_TYPE, GTK_SCROLL_NONE);
-    gtk_binding_entry_add_signal (binding_set, GDK_KEY_Left, 0,
-                                  "scroll", 2,
-                                  GTK_TYPE_SCROLL_TYPE,
-                                  GTK_SCROLL_STEP_LEFT,
-                                  GTK_TYPE_SCROLL_TYPE, GTK_SCROLL_NONE);
-    gtk_binding_entry_add_signal (binding_set, GDK_KEY_Down, 0,
-                                  "scroll", 2,
-                                  GTK_TYPE_SCROLL_TYPE,
-                                  GTK_SCROLL_NONE,
-                                  GTK_TYPE_SCROLL_TYPE, GTK_SCROLL_STEP_DOWN);
-    gtk_binding_entry_add_signal (binding_set, GDK_KEY_Up, 0,
-                                  "scroll", 2,
-                                  GTK_TYPE_SCROLL_TYPE,
-                                  GTK_SCROLL_NONE,
-                                  GTK_TYPE_SCROLL_TYPE, GTK_SCROLL_STEP_UP);
-
-    /* Shifted scrolling */
-    gtk_binding_entry_add_signal (binding_set, GDK_KEY_Right, GDK_SHIFT_MASK,
-                                  "scroll", 2,
-                                  GTK_TYPE_SCROLL_TYPE,
-                                  GTK_SCROLL_PAGE_RIGHT,
-                                  GTK_TYPE_SCROLL_TYPE, GTK_SCROLL_NONE);
-    gtk_binding_entry_add_signal (binding_set, GDK_KEY_Left, GDK_SHIFT_MASK,
-                                  "scroll", 2,
-                                  GTK_TYPE_SCROLL_TYPE,
-                                  GTK_SCROLL_PAGE_LEFT,
-                                  GTK_TYPE_SCROLL_TYPE, GTK_SCROLL_NONE);
-    gtk_binding_entry_add_signal (binding_set, GDK_KEY_Up, GDK_SHIFT_MASK,
-                                  "scroll", 2,
-                                  GTK_TYPE_SCROLL_TYPE,
-                                  GTK_SCROLL_NONE,
-                                  GTK_TYPE_SCROLL_TYPE, GTK_SCROLL_PAGE_UP);
-    gtk_binding_entry_add_signal (binding_set, GDK_KEY_Down, GDK_SHIFT_MASK,
-                                  "scroll", 2,
-                                  GTK_TYPE_SCROLL_TYPE,
-                                  GTK_SCROLL_NONE,
-                                  GTK_TYPE_SCROLL_TYPE, GTK_SCROLL_PAGE_DOWN);
-
-    /* Page Up & Down */
-    gtk_binding_entry_add_signal (binding_set, GDK_KEY_Page_Up, 0,
-                                  "scroll", 2,
-                                  GTK_TYPE_SCROLL_TYPE,
-                                  GTK_SCROLL_NONE,
-                                  GTK_TYPE_SCROLL_TYPE, GTK_SCROLL_PAGE_UP);
-    gtk_binding_entry_add_signal (binding_set, GDK_KEY_Page_Down, 0,
-                                  "scroll", 2,
-                                  GTK_TYPE_SCROLL_TYPE,
-                                  GTK_SCROLL_NONE,
-                                  GTK_TYPE_SCROLL_TYPE, GTK_SCROLL_PAGE_DOWN);
+    gtk_widget_class_set_css_name (widget_class, "imageview");
+    gtk_widget_class_set_accessible_role (widget_class, GTK_ACCESSIBLE_ROLE_IMG);
 }
 
-/**
- * uni_image_view_new:
- * @returns: a new #UniImageView.
- *
- * Creates a new image view with default values.
- **/
+static void
+uni_image_view_init (UniImageView *view)
+{
+    GtkGesture *drag = gtk_gesture_drag_new ();
+
+    view->zoom = 1.0;
+    view->fitting = UNI_FITTING_NORMAL;
+    view->smooth = TRUE;
+    set_adjustment (view, &view->hadj, NULL);
+    set_adjustment (view, &view->vadj, NULL);
+
+    gtk_widget_set_focusable (GTK_WIDGET (view), TRUE);
+    gtk_widget_set_overflow (GTK_WIDGET (view), GTK_OVERFLOW_HIDDEN);
+
+    g_signal_connect (drag, "drag-begin", G_CALLBACK (drag_begin_cb), view);
+    g_signal_connect (drag, "drag-update", G_CALLBACK (drag_update_cb), view);
+    g_signal_connect (drag, "drag-end", G_CALLBACK (drag_end_cb), view);
+    gtk_widget_add_controller (GTK_WIDGET (view), GTK_EVENT_CONTROLLER (drag));
+}
+
 GtkWidget *
 uni_image_view_new (void)
 {
-    GtkWidget *view = g_object_new (UNI_TYPE_IMAGE_VIEW, NULL);
-    return view;
-}
-
-/*************************************************************/
-/***** Read-only properties **********************************/
-/*************************************************************/
-/**
- * uni_image_view_get_viewport:
- * @view: a #UniImageView
- * @rect: a #GdkRectangle to fill in with the current viewport or
- *   %NULL.
- * @returns: %TRUE if a #GdkPixbuf is shown, %FALSE otherwise.
- *
- * Fills in the rectangle with the current viewport. If pixbuf is
- * %NULL, there is no viewport, @rect is left untouched and %FALSE is
- * returned.
- *
- * The current viewport is defined as the rectangle, in zoomspace
- * coordinates as the area of the loaded pixbuf the #UniImageView is
- * currently showing.
- **/
-gboolean
-uni_image_view_get_viewport (UniImageView * view, GdkRectangle * rect)
-{
-    gboolean ret_val = (view->pixbuf != NULL);
-    if (!rect || !ret_val)
-        return ret_val;
-
-    Size alloc = uni_image_view_get_allocated_size (view);
-    Size zoomed = uni_image_view_get_zoomed_size (view);
-    rect->x = view->offset_x;
-    rect->y = view->offset_y;
-    rect->width = MIN (alloc.width, zoomed.width);
-    rect->height = MIN (alloc.height, zoomed.height);
-    return TRUE;
-}
-
-/**
- * uni_image_view_get_draw_rect:
- * @view: a #UniImageView
- * @rect: a #GdkRectangle to fill in with the area of the widget in
- *   which the pixbuf is drawn.
- * @returns: %TRUE if the view is allocated and has a pixbuf, %FALSE
- *   otherwise.
- *
- * Get the rectangle in the widget where the pixbuf is painted.
- *
- * For example, if the widgets allocated size is 100, 100 and the
- * pixbufs size is 50, 50 and the zoom factor is 1.0, then the pixbuf
- * will be drawn centered on the widget. @rect will then be
- * (25,25)-[50,50].
- *
- * This method is useful when converting from widget to image or zoom
- * space coordinates.
- **/
-gboolean
-uni_image_view_get_draw_rect (UniImageView * view, GdkRectangle * rect)
-{
-    if (!view->pixbuf)
-        return FALSE;
-    Size alloc = uni_image_view_get_allocated_size (view);
-    Size zoomed = uni_image_view_get_zoomed_size (view);
-
-    rect->x = (alloc.width - zoomed.width) / 2;
-    rect->y = (alloc.height - zoomed.height) / 2;
-    rect->x = MAX (rect->x, 0);
-    rect->y = MAX (rect->y, 0);
-    rect->width = MIN (zoomed.width, alloc.width);
-    rect->height = MIN (zoomed.height, alloc.height);
-    return TRUE;
-}
-
-/*************************************************************/
-/***** Write-only properties *********************************/
-/*************************************************************/
-/**
- * uni_image_view_set_offset:
- * @view: A #UniImageView.
- * @x: X-component of the offset in zoom space coordinates.
- * @y: Y-component of the offset in zoom space coordinates.
- * @invalidate: whether to invalidate the view or redraw immediately.
- *
- * Sets the offset of where in the image the #UniImageView should
- * begin displaying image data.
- *
- * The offset is clamped so that it will never cause the #UniImageView
- * to display pixels outside the pixbuf. Setting this attribute causes
- * the widget to repaint itself if it is realized.
- *
- * If @invalidate is %TRUE, the views entire area will be invalidated
- * instead of redrawn immediately. The view is then queued for redraw,
- * which means that additional operations can be performed on it
- * before it is redrawn.
- *
- * The difference can sometimes be important like when you are
- * overlaying data and get flicker or artifacts when setting the
- * offset. If that happens, setting @invalidate to %TRUE could fix the
- * problem. See the source code to #GtkImageToolSelector for an
- * example.
- *
- * Normally, @invalidate should always be %FALSE because it is much
- * faster to repaint immedately than invalidating.
- **/
-void
-uni_image_view_set_offset (UniImageView * view,
-                           gdouble offset_x,
-                           gdouble offset_y, gboolean invalidate)
-{
-    uni_image_view_scroll_to (view, offset_x, offset_y, TRUE, invalidate);
-}
-
-/*************************************************************/
-/***** Read-write properties *********************************/
-/*************************************************************/
-void
-uni_image_view_set_fitting (UniImageView * view, UniFittingMode fitting)
-{
-    g_return_if_fail (UNI_IS_IMAGE_VIEW (view));
-    view->fitting = fitting;
-    gtk_widget_queue_resize (GTK_WIDGET (view));
-}
-
-/**
- * uni_image_view_get_pixbuf:
- * @view: A #UniImageView.
- * @returns: The pixbuf this view shows.
- *
- * Returns the pixbuf this view shows.
- **/
-GdkPixbuf *
-uni_image_view_get_pixbuf (UniImageView * view)
-{
-    g_return_val_if_fail (UNI_IS_IMAGE_VIEW (view), NULL);
-    return view->pixbuf;
-}
-
-/**
- * uni_image_view_set_pixbuf:
- * @view: A #UniImageView.
- * @pixbuf: The pixbuf to display.
- * @reset_fit: Whether to reset fitting or not.
- *
- * Sets the @pixbuf to display, or %NULL to not display any pixbuf.
- * Normally, @reset_fit should be %TRUE which enables fitting. Which
- * means that, initially, the whole pixbuf will be shown.
- *
- * Sometimes, the fit mode should not be reset. For example, if
- * UniImageView is showing an animation, it would be bad to reset the
- * fit mode for each new frame. The parameter should then be %FALSE
- * which leaves the fit mode of the view untouched.
- *
- * This method should not be used if merely the contents of the pixbuf
- * has changed. See uni_image_view_damage_pixels() for that.
- *
- * If @reset_fit is %TRUE, the ::zoom-changed signal is emitted,
- * otherwise not. The ::pixbuf-changed signal is also emitted.
- *
- * The default pixbuf is %NULL.
- **/
-void
-uni_image_view_set_pixbuf (UniImageView * view,
-                           GdkPixbuf * pixbuf, gboolean reset_fit)
-{
-    if (view->pixbuf != pixbuf)
-    {
-        if (view->pixbuf)
-            g_object_unref (view->pixbuf);
-        view->pixbuf = pixbuf;
-        if (view->pixbuf)
-            g_object_ref (pixbuf);
-    }
-
-    if (reset_fit)
-        uni_image_view_set_fitting (view, UNI_FITTING_NORMAL);
-    else
-    {
-        /*
-           If the size of the pixbuf changes, the offset might point to
-           pixels outside it so we use uni_image_view_scroll_to() to
-           make it valid again. And if the size is different, naturally
-           we must also update the adjustments.
-         */
-        uni_image_view_scroll_to (view, view->offset_x, view->offset_y,
-                                  FALSE, FALSE);
-        uni_image_view_update_adjustments (view);
-        gtk_widget_queue_draw (GTK_WIDGET (view));
-    }
-
-    g_signal_emit (G_OBJECT (view),
-                   uni_image_view_signals[PIXBUF_CHANGED], 0);
-    uni_dragger_pixbuf_changed (UNI_DRAGGER(view->tool), reset_fit, NULL);
-}
-
-/**
- * uni_image_view_set_zoom:
- * @view: a #UniImageView
- * @zoom: the new zoom factor
- *
- * Sets the zoom of the view.
- *
- * Fitting is always disabled after this method has run. The
- * ::zoom-changed signal is unconditionally emitted.
- **/
-void
-uni_image_view_set_zoom (UniImageView * view, gdouble zoom)
-{
-    g_return_if_fail (UNI_IS_IMAGE_VIEW (view));
-    zoom = CLAMP (zoom, UNI_ZOOM_MIN, UNI_ZOOM_MAX);
-    uni_image_view_set_zoom_no_center (view, zoom, FALSE);
-}
-
-
-void
-uni_image_view_set_zoom_mode (UniImageView * view, VnrPrefsZoom mode)
-{
-    switch(mode)
-    {
-        case VNR_PREFS_ZOOM_NORMAL:
-            uni_image_view_set_fitting(view, UNI_FITTING_NONE);
-            //view->zoom = 1.0;
-            uni_image_view_set_zoom (view, 1.0);
-        break;
-        case VNR_PREFS_ZOOM_FIT:
-            uni_image_view_set_fitting(view, UNI_FITTING_FULL);
-        break;
-        case VNR_PREFS_ZOOM_SMART:
-            uni_image_view_set_fitting(view, UNI_FITTING_NORMAL);
-        break;
-        default: break;
-    }
-}
-
-/*************************************************************/
-/***** Actions ***********************************************/
-/*************************************************************/
-/**
- * uni_image_view_zoom_in:
- * @view: a #UniImageView
- *
- * Zoom in the view one step. Calling this method causes the widget to
- * immediately repaint itself.
- **/
-void
-uni_image_view_zoom_in (UniImageView * view)
-{
-    gdouble zoom;
-    zoom = CLAMP (view->zoom * UNI_ZOOM_STEP, UNI_ZOOM_MIN, UNI_ZOOM_MAX);
-    uni_image_view_set_zoom (view, zoom);
-}
-
-/**
- * uni_image_view_zoom_out:
- * @view: a #UniImageView
- *
- * Zoom out the view one step. Calling this method causes the widget to
- * immediately repaint itself.
- **/
-void
-uni_image_view_zoom_out (UniImageView * view)
-{
-    gdouble zoom;
-    zoom = CLAMP (view->zoom / UNI_ZOOM_STEP, UNI_ZOOM_MIN, UNI_ZOOM_MAX);
-    uni_image_view_set_zoom (view, zoom);
+    return g_object_new (UNI_TYPE_IMAGE_VIEW, NULL);
 }

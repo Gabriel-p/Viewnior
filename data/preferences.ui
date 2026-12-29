@@ -1,0 +1,298 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+  <object class="GtkWindow" id="window">
+    <property name="title" translatable="yes">Viewnior Preferences</property>
+    <property name="resizable">False</property>
+    <child>
+      <object class="GtkNotebook">
+        <child>
+          <object class="GtkNotebookPage">
+            <property name="tab">
+              <object class="GtkLabel">
+                <property name="label" translatable="yes">General</property>
+              </object>
+            </property>
+            <property name="child">
+              <object class="GtkBox">
+                <property name="orientation">vertical</property>
+                <property name="spacing">8</property>
+                <style>
+                  <class name="dialog-content"/>
+                </style>
+                <child>
+                  <object class="GtkBox">
+                    <property name="spacing">12</property>
+                    <child>
+                      <object class="GtkLabel">
+                        <property name="label" translatable="yes">Open new image in: </property>
+                        <property name="xalign">0</property>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="GtkDropDown" id="zoom_mode">
+                        <property name="hexpand">True</property>
+                        <property name="halign">end</property>
+                        <property name="model">
+                          <object class="GtkStringList">
+                            <items>
+                              <item translatable="yes">Smart Mode</item>
+                              <item translatable="yes">1:1 Mode</item>
+                              <item translatable="yes">Fit To Window Mode</item>
+                              <item translatable="yes">Last Used Mode</item>
+                            </items>
+                          </object>
+                        </property>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkCheckButton" id="smooth_images">
+                    <property name="label" translatable="yes">Smooth images when zoomed</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkCheckButton" id="confirm_delete">
+                    <property name="label" translatable="yes">Confirm image deletion</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkCheckButton" id="show_hidden">
+                    <property name="label" translatable="yes">Show hidden images</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkCheckButton" id="dark_background">
+                    <property name="label" translatable="yes">Dark window background</property>
+                  </object>
+                </child>
+              </object>
+            </property>
+          </object>
+        </child>
+        <child>
+          <object class="GtkNotebookPage">
+            <property name="tab">
+              <object class="GtkLabel">
+                <property name="label" translatable="yes">Fullscreen</property>
+              </object>
+            </property>
+            <property name="child">
+              <object class="GtkBox">
+                <property name="orientation">vertical</property>
+                <property name="spacing">8</property>
+                <style>
+                  <class name="dialog-content"/>
+                </style>
+                <child>
+                  <object class="GtkBox">
+                    <property name="spacing">12</property>
+                    <child>
+                      <object class="GtkLabel">
+                        <property name="label" translatable="yes">Show next image after (in seconds): </property>
+                        <property name="xalign">0</property>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="GtkSpinButton" id="slideshow_timeout">
+                        <property name="hexpand">True</property>
+                        <property name="halign">end</property>
+                        <property name="adjustment">
+                          <object class="GtkAdjustment">
+                            <property name="lower">1</property>
+                            <property name="upper">30</property>
+                            <property name="step-increment">1</property>
+                            <property name="page-increment">5</property>
+                          </object>
+                        </property>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkCheckButton" id="fit_on_fullscreen">
+                    <property name="label" translatable="yes">Always expand images to fit screen</property>
+                  </object>
+                </child>
+              </object>
+            </property>
+          </object>
+        </child>
+        <child>
+          <object class="GtkNotebookPage">
+            <property name="tab">
+              <object class="GtkLabel">
+                <property name="label" translatable="yes">Behavior</property>
+              </object>
+            </property>
+            <property name="child">
+              <object class="GtkBox">
+                <property name="orientation">vertical</property>
+                <property name="spacing">8</property>
+                <style>
+                  <class name="dialog-content"/>
+                </style>
+                <child>
+                  <object class="GtkBox">
+                    <property name="spacing">12</property>
+                    <child>
+                      <object class="GtkLabel">
+                        <property name="label" translatable="yes">On mouse wheel: </property>
+                        <property name="xalign">0</property>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="GtkDropDown" id="action_wheel">
+                        <property name="hexpand">True</property>
+                        <property name="halign">end</property>
+                        <property name="model">
+                          <object class="GtkStringList">
+                            <items>
+                              <item translatable="yes">Navigate images</item>
+                              <item translatable="yes">Zoom image</item>
+                              <item translatable="yes">Scroll image up/down</item>
+                            </items>
+                          </object>
+                        </property>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkBox">
+                    <property name="spacing">12</property>
+                    <child>
+                      <object class="GtkLabel">
+                        <property name="label" translatable="yes">On double click: </property>
+                        <property name="xalign">0</property>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="GtkDropDown" id="action_click">
+                        <property name="hexpand">True</property>
+                        <property name="halign">end</property>
+                        <property name="model">
+                          <object class="GtkStringList">
+                            <items>
+                              <item translatable="yes">Switch zoom modes</item>
+                              <item translatable="yes">Enter fullscreen mode</item>
+                              <item translatable="yes">Navigate images</item>
+                            </items>
+                          </object>
+                        </property>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkBox">
+                    <property name="spacing">12</property>
+                    <child>
+                      <object class="GtkLabel">
+                        <property name="label" translatable="yes">On image modification: </property>
+                        <property name="xalign">0</property>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="GtkDropDown" id="action_modify">
+                        <property name="hexpand">True</property>
+                        <property name="halign">end</property>
+                        <property name="model">
+                          <object class="GtkStringList">
+                            <items>
+                              <item translatable="yes">Ask every time</item>
+                              <item translatable="yes">Autosave</item>
+                              <item translatable="yes">Ignore changes</item>
+                            </items>
+                          </object>
+                        </property>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkLabel">
+                          <property name="label" translatable="yes">&lt;small&gt;  (!) Navigating images with double click :
+  Clicking on the left half of the window shows the
+  previous image and on the right side - the next.&lt;/small&gt; </property>
+                          <property name="xalign">0</property>
+                          <property name="use-markup">True</property>
+                        </object>
+                </child>
+              </object>
+            </property>
+          </object>
+        </child>
+        <child>
+          <object class="GtkNotebookPage">
+            <property name="tab">
+              <object class="GtkLabel">
+                <property name="label" translatable="yes">Saving</property>
+              </object>
+            </property>
+            <property name="child">
+              <object class="GtkBox">
+                <property name="orientation">vertical</property>
+                <property name="spacing">8</property>
+                <style>
+                  <class name="dialog-content"/>
+                </style>
+                <child>
+                  <object class="GtkCheckButton" id="reload">
+                    <property name="label" translatable="yes">Reload image on save</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkLabel">
+                    <property name="label" translatable="yes">JPEG quality:</property>
+                    <property name="xalign">0</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkScale" id="jpeg_scale">
+                    <property name="draw-value">True</property>
+                    <property name="value-pos">right</property>
+                    <property name="digits">0</property>
+                    <property name="round-digits">0</property>
+                    <property name="hexpand">True</property>
+                    <property name="adjustment">
+                      <object class="GtkAdjustment">
+                        <property name="lower">0</property>
+                        <property name="upper">100</property>
+                        <property name="step-increment">1</property>
+                        <property name="page-increment">10</property>
+                      </object>
+                    </property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkLabel">
+                    <property name="label" translatable="yes">PNG compression:</property>
+                    <property name="xalign">0</property>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkScale" id="png_scale">
+                    <property name="draw-value">True</property>
+                    <property name="value-pos">right</property>
+                    <property name="digits">0</property>
+                    <property name="round-digits">0</property>
+                    <property name="hexpand">True</property>
+                    <property name="adjustment">
+                      <object class="GtkAdjustment">
+                        <property name="lower">0</property>
+                        <property name="upper">9</property>
+                        <property name="step-increment">1</property>
+                        <property name="page-increment">1</property>
+                      </object>
+                    </property>
+                  </object>
+                </child>
+              </object>
+            </property>
+          </object>
+        </child>
+      </object>
+    </child>
+  </object>
+</interface>

@@ -36,10 +36,6 @@ msgstr "Preferències de Viewnior"
 msgid "Open new image in: "
 msgstr "Obre la imatge nova en: "
 
-#: ../data/vnr-preferences-dialog.ui.h:3
-msgid "Desktop: "
-msgstr "Escriptori: "
-
 #: ../data/vnr-preferences-dialog.ui.h:4
 msgid "Smooth images when zoomed"
 msgstr "Suavitza les imatges en ampliar-les"
@@ -395,14 +391,6 @@ msgstr "_Propietats"
 #: ../src/vnr-window.c:1753
 msgid "Properties"
 msgstr "Propietats"
-
-#: ../src/vnr-window.c:1758
-msgid "Set as _Wallpaper"
-msgstr "Estableix com a fons de pantalla"
-
-#: ../src/vnr-window.c:1759
-msgid "Set the selected image as the desktop background"
-msgstr "Estableix la imatge seleccionada com a fons de l'escriptori"
 
 #: ../src/vnr-window.c:1764
 msgid "Open _With"

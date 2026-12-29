@@ -1,0 +1,396 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<interface>
+  <!-- The "open-with" submenus are filled in by the program -->
+  <menu id="menu-bar">
+    <submenu>
+      <attribute name="label" translatable="yes">_File</attribute>
+      <section>
+        <item>
+          <attribute name="label" translatable="yes">Open _Image...</attribute>
+          <attribute name="action">win.open</attribute>
+        </item>
+        <item>
+          <attribute name="label" translatable="yes">Open _Folder...</attribute>
+          <attribute name="action">win.open-dir</attribute>
+        </item>
+        <submenu id="open-with-1">
+          <attribute name="label" translatable="yes">Open _With</attribute>
+        </submenu>
+      </section>
+      <section>
+        <item>
+          <attribute name="label" translatable="yes">_Save</attribute>
+          <attribute name="action">win.save</attribute>
+        </item>
+        <item>
+          <attribute name="label" translatable="yes">_Reload</attribute>
+          <attribute name="action">win.reload</attribute>
+        </item>
+      </section>
+      <section>
+        <item>
+          <attribute name="label" translatable="yes">_Properties...</attribute>
+          <attribute name="action">win.properties</attribute>
+        </item>
+      </section>
+      <section>
+        <item>
+          <attribute name="label" translatable="yes">_Close</attribute>
+          <attribute name="action">win.close</attribute>
+        </item>
+      </section>
+    </submenu>
+    <submenu>
+      <attribute name="label" translatable="yes">_Edit</attribute>
+      <section>
+        <item>
+          <attribute name="label" translatable="yes">_Delete</attribute>
+          <attribute name="action">win.delete</attribute>
+        </item>
+      </section>
+      <section>
+        <item>
+          <attribute name="label" translatable="yes">_Preferences...</attribute>
+          <attribute name="action">win.preferences</attribute>
+        </item>
+      </section>
+    </submenu>
+    <submenu>
+      <attribute name="label" translatable="yes">_View</attribute>
+      <section>
+        <item>
+          <attribute name="label" translatable="yes">Menu Bar</attribute>
+          <attribute name="action">win.menu-bar</attribute>
+        </item>
+        <item>
+          <attribute name="label" translatable="yes">Toolbar</attribute>
+          <attribute name="action">win.toolbar</attribute>
+        </item>
+        <item>
+          <attribute name="label" translatable="yes">Scrollbar</attribute>
+          <attribute name="action">win.scrollbar</attribute>
+        </item>
+        <item>
+          <attribute name="label" translatable="yes">Statusbar</attribute>
+          <attribute name="action">win.statusbar</attribute>
+        </item>
+      </section>
+      <section>
+        <item>
+          <attribute name="label" translatable="yes">_Zoom In</attribute>
+          <attribute name="action">win.zoom-in</attribute>
+        </item>
+        <item>
+          <attribute name="label" translatable="yes">Zoom _Out</attribute>
+          <attribute name="action">win.zoom-out</attribute>
+        </item>
+        <item>
+          <attribute name="label" translatable="yes">_Normal Size</attribute>
+          <attribute name="action">win.zoom-normal</attribute>
+        </item>
+        <item>
+          <attribute name="label" translatable="yes">Best _Fit</attribute>
+          <attribute name="action">win.zoom-fit</attribute>
+        </item>
+      </section>
+      <section>
+        <item>
+          <attribute name="label" translatable="yes">Full _Screen</attribute>
+          <attribute name="action">win.fullscreen</attribute>
+        </item>
+        <item>
+          <attribute name="label" translatable="yes">Sli_deshow</attribute>
+          <attribute name="action">win.slideshow</attribute>
+        </item>
+      </section>
+      <section>
+        <item>
+          <attribute name="label" translatable="yes">_Adjust window size</attribute>
+          <attribute name="action">win.auto-resize</attribute>
+        </item>
+      </section>
+    </submenu>
+    <submenu>
+      <attribute name="label" translatable="yes">_Image</attribute>
+      <section>
+        <item>
+          <attribute name="label" translatable="yes">Flip _Vertical</attribute>
+          <attribute name="action">win.flip-vertical</attribute>
+        </item>
+        <item>
+          <attribute name="label" translatable="yes">Flip _Horizontal</attribute>
+          <attribute name="action">win.flip-horizontal</attribute>
+        </item>
+      </section>
+      <section>
+        <item>
+          <attribute name="label" translatable="yes">Rotate _Clockwise</attribute>
+          <attribute name="action">win.rotate-cw</attribute>
+        </item>
+        <item>
+          <attribute name="label" translatable="yes">Rotate _Anti-clockwise</attribute>
+          <attribute name="action">win.rotate-ccw</attribute>
+        </item>
+      </section>
+      <section>
+        <item>
+          <attribute name="label" translatable="yes">Crop...</attribute>
+          <attribute name="action">win.crop</attribute>
+        </item>
+      </section>
+    </submenu>
+    <submenu>
+      <attribute name="label" translatable="yes">_Go</attribute>
+      <section>
+        <item>
+          <attribute name="label" translatable="yes">_Previous Image</attribute>
+          <attribute name="action">win.previous</attribute>
+        </item>
+        <item>
+          <attribute name="label" translatable="yes">_Next Image</attribute>
+          <attribute name="action">win.next</attribute>
+        </item>
+      </section>
+      <section>
+        <item>
+          <attribute name="label" translatable="yes">_First Image</attribute>
+          <attribute name="action">win.first</attribute>
+        </item>
+        <item>
+          <attribute name="label" translatable="yes">_Last Image</attribute>
+          <attribute name="action">win.last</attribute>
+        </item>
+      </section>
+    </submenu>
+    <submenu>
+      <attribute name="label" translatable="yes">_Help</attribute>
+      <section>
+        <item>
+          <attribute name="label" translatable="yes">_About</attribute>
+          <attribute name="action">win.about</attribute>
+        </item>
+      </section>
+    </submenu>
+  </menu>
+  <menu id="button-menu">
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">Open _Image...</attribute>
+        <attribute name="action">win.open</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Open _Folder...</attribute>
+        <attribute name="action">win.open-dir</attribute>
+      </item>
+      <submenu id="open-with-2">
+        <attribute name="label" translatable="yes">Open _With</attribute>
+      </submenu>
+    </section>
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">_Save</attribute>
+        <attribute name="action">win.save</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_Reload</attribute>
+        <attribute name="action">win.reload</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_Properties...</attribute>
+        <attribute name="action">win.properties</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_Delete</attribute>
+        <attribute name="action">win.delete</attribute>
+      </item>
+    </section>
+    <section>
+      <submenu>
+        <attribute name="label" translatable="yes">_View</attribute>
+        <section>
+          <item>
+            <attribute name="label" translatable="yes">Menu Bar</attribute>
+            <attribute name="action">win.menu-bar</attribute>
+          </item>
+          <item>
+            <attribute name="label" translatable="yes">Toolbar</attribute>
+            <attribute name="action">win.toolbar</attribute>
+          </item>
+          <item>
+            <attribute name="label" translatable="yes">Scrollbar</attribute>
+            <attribute name="action">win.scrollbar</attribute>
+          </item>
+          <item>
+            <attribute name="label" translatable="yes">Statusbar</attribute>
+            <attribute name="action">win.statusbar</attribute>
+          </item>
+        </section>
+        <section>
+          <item>
+            <attribute name="label" translatable="yes">_Zoom In</attribute>
+            <attribute name="action">win.zoom-in</attribute>
+          </item>
+          <item>
+            <attribute name="label" translatable="yes">Zoom _Out</attribute>
+            <attribute name="action">win.zoom-out</attribute>
+          </item>
+          <item>
+            <attribute name="label" translatable="yes">_Normal Size</attribute>
+            <attribute name="action">win.zoom-normal</attribute>
+          </item>
+          <item>
+            <attribute name="label" translatable="yes">Best _Fit</attribute>
+            <attribute name="action">win.zoom-fit</attribute>
+          </item>
+        </section>
+        <section>
+          <item>
+            <attribute name="label" translatable="yes">Full _Screen</attribute>
+            <attribute name="action">win.fullscreen</attribute>
+          </item>
+          <item>
+            <attribute name="label" translatable="yes">Sli_deshow</attribute>
+            <attribute name="action">win.slideshow</attribute>
+          </item>
+        </section>
+        <section>
+          <item>
+            <attribute name="label" translatable="yes">_Adjust window size</attribute>
+            <attribute name="action">win.auto-resize</attribute>
+          </item>
+        </section>
+      </submenu>
+      <submenu>
+        <attribute name="label" translatable="yes">_Image</attribute>
+        <section>
+          <item>
+            <attribute name="label" translatable="yes">Flip _Vertical</attribute>
+            <attribute name="action">win.flip-vertical</attribute>
+          </item>
+          <item>
+            <attribute name="label" translatable="yes">Flip _Horizontal</attribute>
+            <attribute name="action">win.flip-horizontal</attribute>
+          </item>
+        </section>
+        <section>
+          <item>
+            <attribute name="label" translatable="yes">Rotate _Clockwise</attribute>
+            <attribute name="action">win.rotate-cw</attribute>
+          </item>
+          <item>
+            <attribute name="label" translatable="yes">Rotate _Anti-clockwise</attribute>
+            <attribute name="action">win.rotate-ccw</attribute>
+          </item>
+        </section>
+        <section>
+          <item>
+            <attribute name="label" translatable="yes">Crop...</attribute>
+            <attribute name="action">win.crop</attribute>
+          </item>
+        </section>
+      </submenu>
+      <submenu>
+        <attribute name="label" translatable="yes">_Go</attribute>
+        <section>
+          <item>
+            <attribute name="label" translatable="yes">_Previous Image</attribute>
+            <attribute name="action">win.previous</attribute>
+          </item>
+          <item>
+            <attribute name="label" translatable="yes">_Next Image</attribute>
+            <attribute name="action">win.next</attribute>
+          </item>
+        </section>
+        <section>
+          <item>
+            <attribute name="label" translatable="yes">_First Image</attribute>
+            <attribute name="action">win.first</attribute>
+          </item>
+          <item>
+            <attribute name="label" translatable="yes">_Last Image</attribute>
+            <attribute name="action">win.last</attribute>
+          </item>
+        </section>
+      </submenu>
+    </section>
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">_Preferences...</attribute>
+        <attribute name="action">win.preferences</attribute>
+      </item>
+    </section>
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">_About</attribute>
+        <attribute name="action">win.about</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_Close</attribute>
+        <attribute name="action">win.close</attribute>
+      </item>
+    </section>
+  </menu>
+  <menu id="context-menu">
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">_Previous Image</attribute>
+        <attribute name="action">win.previous</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_Next Image</attribute>
+        <attribute name="action">win.next</attribute>
+      </item>
+    </section>
+    <section>
+      <submenu id="open-with-3">
+        <attribute name="label" translatable="yes">Open _With</attribute>
+      </submenu>
+    </section>
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">_Zoom In</attribute>
+        <attribute name="action">win.zoom-in</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Zoom _Out</attribute>
+        <attribute name="action">win.zoom-out</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">_Normal Size</attribute>
+        <attribute name="action">win.zoom-normal</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Best _Fit</attribute>
+        <attribute name="action">win.zoom-fit</attribute>
+      </item>
+    </section>
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">Menu Bar</attribute>
+        <attribute name="action">win.menu-bar</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Toolbar</attribute>
+        <attribute name="action">win.toolbar</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Scrollbar</attribute>
+        <attribute name="action">win.scrollbar</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Statusbar</attribute>
+        <attribute name="action">win.statusbar</attribute>
+      </item>
+      <item>
+        <attribute name="label" translatable="yes">Full _Screen</attribute>
+        <attribute name="action">win.fullscreen</attribute>
+      </item>
+    </section>
+    <section>
+      <item>
+        <attribute name="label" translatable="yes">_Properties...</attribute>
+        <attribute name="action">win.properties</attribute>
+      </item>
+    </section>
+  </menu>
+</interface>

@@ -35,10 +35,6 @@ msgstr "Viewnior 設定"
 msgid "Open new image in: "
 msgstr "新しい画像を開く: "
 
-#: ../data/vnr-preferences-dialog.ui.h:3
-msgid "Desktop: "
-msgstr "デスクトップ: "
-
 #: ../data/vnr-preferences-dialog.ui.h:4
 msgid "Smooth images when zoomed"
 msgstr "拡大したときに画像をなめらかにする"
@@ -389,14 +385,6 @@ msgstr ""
 #: ../src/vnr-window.c:1753
 msgid "Properties"
 msgstr ""
-
-#: ../src/vnr-window.c:1758
-msgid "Set as _Wallpaper"
-msgstr "壁紙に設定(_W)"
-
-#: ../src/vnr-window.c:1759
-msgid "Set the selected image as the desktop background"
-msgstr "選択画像をデスクトップ背景に設定"
 
 #: ../src/vnr-window.c:1764
 msgid "Open _With"

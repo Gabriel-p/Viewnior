@@ -34,10 +34,6 @@ msgstr "Viwenior-indstillinger"
 msgid "Open new image in: "
 msgstr "Åbn nyt billede i: "
 
-#: ../data/vnr-preferences-dialog.ui.h:3
-msgid "Desktop: "
-msgstr "Skrivebord: "
-
 #: ../data/vnr-preferences-dialog.ui.h:4
 msgid "Smooth images when zoomed"
 msgstr "Udjævn billeder når der zoomes"
@@ -392,14 +388,6 @@ msgstr "_Egenskaber"
 #: ../src/vnr-window.c:1753
 msgid "Properties"
 msgstr "Egenskaber"
-
-#: ../src/vnr-window.c:1758
-msgid "Set as _Wallpaper"
-msgstr "Brug som _baggrundsbillede"
-
-#: ../src/vnr-window.c:1759
-msgid "Set the selected image as the desktop background"
-msgstr "Gør det valgte billede til skrivebordsbaggrund"
 
 #: ../src/vnr-window.c:1764
 msgid "Open _With"

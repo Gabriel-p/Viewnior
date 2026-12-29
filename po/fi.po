@@ -34,10 +34,6 @@ msgstr "Viewnior asetukset"
 msgid "Open new image in: "
 msgstr "Avaa uudet kuvat: "
 
-#: ../data/vnr-preferences-dialog.ui.h:3
-msgid "Desktop: "
-msgstr "Työpöytäympäristö: "
-
 #: ../data/vnr-preferences-dialog.ui.h:4
 msgid "Smooth images when zoomed"
 msgstr ""
@@ -389,14 +385,6 @@ msgstr "_Ominaisuudet"
 #: ../src/vnr-window.c:1753
 msgid "Properties"
 msgstr "Ominaisuudet"
-
-#: ../src/vnr-window.c:1758
-msgid "Set as _Wallpaper"
-msgstr "Aseta _taustakuvaksi"
-
-#: ../src/vnr-window.c:1759
-msgid "Set the selected image as the desktop background"
-msgstr "Aseta valittu kuva työpöydän taustakuvaksi"
 
 #: ../src/vnr-window.c:1764
 msgid "Open _With"

@@ -1,3 +1,22 @@
+Viewnior 2.0
+------------
+
+Unofficial GTK 4 port by Gabriel-p, December 2026
+
+ - Port from GTK+ 2 to GTK 4, which also brings Wayland, HiDPI and touchpad
+   gesture support
+ - Decode images on another thread, already while the toolkit starts, and list
+   the folder afterwards
+ - Load the next and the previous image in advance
+ - Keep smaller versions of large images in memory, so that showing and zooming
+   them takes no longer than with small ones
+ - Save on another thread, and only replace the file once that has succeeded
+
+Removed:
+ - Setting the wallpaper
+ - Custom shortcuts in ~/.config/viewnior/accel_map
+ - The preview in the Open Image dialog, which is now the one of the desktop
+
 Viewnior 1.8
 ------------
 

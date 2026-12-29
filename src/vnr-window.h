@@ -20,115 +20,25 @@
 #ifndef __VNR_WINDOW_H__
 #define __VNR_WINDOW_H__
 
-#include <glib.h>
-#include <glib-object.h>
 #include <gtk/gtk.h>
-#include "vnr-prefs.h"
+#include "vnr-image.h"
 
 G_BEGIN_DECLS
 
-typedef struct _VnrWindow VnrWindow;
-typedef struct _VnrWindowClass VnrWindowClass;
+#define VNR_TYPE_WINDOW (vnr_window_get_type ())
+G_DECLARE_FINAL_TYPE (VnrWindow, vnr_window, VNR, WINDOW, GtkApplicationWindow)
 
-#define VNR_TYPE_WINDOW             (vnr_window_get_type ())
-#define VNR_WINDOW(obj)             (G_TYPE_CHECK_INSTANCE_CAST ((obj), VNR_TYPE_WINDOW, VnrWindow))
-#define VNR_WINDOW_CLASS(klass)     (G_TYPE_CHECK_CLASS_CAST ((klass),  VNR_TYPE_WINDOW, VnrWindowClass))
-#define VNR_IS_WINDOW(obj)          (G_TYPE_CHECK_INSTANCE_TYPE ((obj), VNR_TYPE_WINDOW))
-#define VNR_IS_WINDOW_CLASS(klass)  (G_TYPE_CHECK_CLASS_TYPE ((klass),  VNR_TYPE_WINDOW))
-#define VNR_WINDOW_GET_CLASS(obj)   (G_TYPE_INSTANCE_GET_CLASS ((obj),  VNR_TYPE_WINDOW, VnrWindowClass))
+GtkWidget *vnr_window_new (GtkApplication *app);
 
-typedef enum {
-    VNR_WINDOW_MODE_NORMAL,
-    VNR_WINDOW_MODE_FULLSCREEN,
-    VNR_WINDOW_MODE_SLIDESHOW,
-} VnrWindowMode;
+/* Opens files and folders and shows the window. @preloaded is an image that is
+ * already being decoded, or NULL. */
+void vnr_window_start (VnrWindow *window, GStrv paths, VnrImage *preloaded,
+                       gboolean fullscreen, gboolean slideshow);
 
-struct _VnrWindow {
-    GtkWindow win;
+void vnr_window_apply_preferences_to_all (void);
 
-    GtkUIManager *ui_mngr;
-
-    GtkActionGroup *actions_window;
-    GtkActionGroup *actions_image;
-    GtkActionGroup *actions_static_image;
-    GtkActionGroup *actions_collection;
-    GtkActionGroup *action_save;
-    GtkActionGroup *action_properties;
-    GtkActionGroup *actions_bars;
-    GtkActionGroup *actions_open_with;
-
-    guint open_with_menu_id;
-
-    GtkWidget *layout;
-    GtkWidget *menus;
-
-    GtkWidget *menu_bar;
-    GtkWidget *button_menu;
-    GtkWidget *toolbar;
-    GtkWidget *statusbar;
-    GtkWidget *properties_button;
-    GtkWidget *popup_menu;
-
-    GtkWidget *msg_area;
-    GtkWidget *props_dlg;
-
-    GtkWidget *view;
-    GtkWidget *scroll_view;
-
-    GList *file_list;
-
-    VnrPrefs *prefs;
-
-    gint max_width;
-    gint max_height;
-    gchar *writable_format_name;
-
-    gint current_image_height;
-    gint current_image_width;
-
-    VnrWindowMode mode;
-    guint8 modifications;
-
-    gboolean cursor_is_hidden;
-
-    /* Fullscreen (fs) variables */
-    GtkWidget *fs_controls;
-    GtkWidget *toggle_btn;
-    GtkWidget *fs_seconds_label;
-    GtkWidget *fs_filename_label;
-    GSource *fs_source;
-    gboolean disable_autohide;
-    /* Slideshow (ss) variables */
-    gboolean slideshow;
-    guint ss_source_tag;
-    gint ss_timeout;
-    GtkWidget *ss_timeout_widget;
-
-    GtkActionGroup *action_wallpaper;
-};
-
-struct _VnrWindowClass {
-    GtkWindowClass parent_class;
-};
-
-GType       vnr_window_get_type (void) G_GNUC_CONST;
-
-/* Constructors */
-GtkWindow*  vnr_window_new      (void);
-
-/* Actions */
-gboolean vnr_window_open     (VnrWindow *win, gboolean fit_to_screen);
-void     vnr_window_open_from_list (VnrWindow *window, GSList *uri_list);
-void     vnr_window_close    (VnrWindow *win);
-
-void     vnr_window_set_list (VnrWindow *win, GList *list, gboolean free_current);
-gboolean vnr_window_next     (VnrWindow *win, gboolean rem_timeout);
-gboolean vnr_window_prev     (VnrWindow *win);
-gboolean vnr_window_first    (VnrWindow *win);
-gboolean vnr_window_last     (VnrWindow *win);
-void     deny_slideshow      (VnrWindow *window);
-void     vnr_window_apply_preferences (VnrWindow *window);
-void     vnr_window_toggle_fullscreen (VnrWindow *win);
+/* Helper for the dialogs */
+void vnr_close_on_escape (GtkWidget *window);
 
 G_END_DECLS
 #endif /* __VNR_WINDOW_H__ */

@@ -17,178 +17,105 @@
  * along with Viewnior.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <gtk/gtk.h>
+#include <config.h>
+#include <glib/gi18n.h>
+
 #include "vnr-message-area.h"
 
-G_DEFINE_TYPE (VnrMessageArea, vnr_message_area, GTK_TYPE_EVENT_BOX);
+/* The bar over the image that shows errors and offers to save changes */
+
+struct _VnrMessageArea {
+    GtkBox parent;
+
+    GtkWidget *image;
+    GtkWidget *message;
+    GtkWidget *buttons;
+};
+
+G_DEFINE_FINAL_TYPE (VnrMessageArea, vnr_message_area, GTK_TYPE_BOX)
 
 static void
-vnr_message_area_class_init (VnrMessageAreaClass * klass) {}
+show (VnrMessageArea *area, const char *icon, const char *message, gboolean buttons)
+{
+    gtk_image_set_from_icon_name (GTK_IMAGE (area->image), icon);
+    gtk_label_set_text (GTK_LABEL (area->message), message);
+    gtk_widget_set_visible (area->buttons, buttons);
+    gtk_widget_set_visible (GTK_WIDGET (area), TRUE);
+}
+
+void
+vnr_message_area_show_error (VnrMessageArea *area, const char *message)
+{
+    show (area, "dialog-error", message, FALSE);
+}
+
+void
+vnr_message_area_ask_save (VnrMessageArea *area)
+{
+    show (area, "dialog-information",
+          _("Save modifications?\nThis will overwrite the image and may reduce its quality!"),
+          TRUE);
+}
+
+void
+vnr_message_area_hide (VnrMessageArea *area)
+{
+    gtk_widget_set_visible (GTK_WIDGET (area), FALSE);
+}
+
+static void
+vnr_message_area_class_init (VnrMessageAreaClass *klass)
+{
+}
+
+/* GtkBox miscalculates its height when it aligns the baselines of children as
+ * different as an icon, a long text and buttons. A vertical box has none. */
+static GtkWidget *
+add_without_baseline (VnrMessageArea *area, GtkWidget *child)
+{
+    GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+
+    gtk_widget_set_valign (box, GTK_ALIGN_CENTER);
+    gtk_box_append (GTK_BOX (box), child);
+    gtk_box_append (GTK_BOX (area), box);
+    return box;
+}
+
+static void
+vnr_message_area_init (VnrMessageArea *area)
+{
+    GtkWidget *row, *button;
+
+    gtk_widget_add_css_class (GTK_WIDGET (area), "message-area");
+    gtk_box_set_spacing (GTK_BOX (area), 8);
+    gtk_widget_set_visible (GTK_WIDGET (area), FALSE);
+
+    area->image = gtk_image_new ();
+    gtk_image_set_icon_size (GTK_IMAGE (area->image), GTK_ICON_SIZE_LARGE);
+    add_without_baseline (area, area->image);
+
+    area->message = gtk_label_new (NULL);
+    gtk_label_set_wrap (GTK_LABEL (area->message), TRUE);
+    gtk_label_set_wrap_mode (GTK_LABEL (area->message), PANGO_WRAP_WORD_CHAR);
+    gtk_label_set_xalign (GTK_LABEL (area->message), 0);
+    gtk_widget_set_hexpand (area->message, TRUE);
+    gtk_box_append (GTK_BOX (area), area->message);
+
+    row = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+    area->buttons = add_without_baseline (area, row);
+
+    button = gtk_button_new_with_mnemonic (g_dgettext ("gtk40", "_Cancel"));
+    g_signal_connect_swapped (button, "clicked", G_CALLBACK (vnr_message_area_hide), area);
+    gtk_box_append (GTK_BOX (row), button);
+
+    button = gtk_button_new_with_mnemonic (_("_Save"));
+    gtk_widget_add_css_class (button, "suggested-action");
+    gtk_actionable_set_action_name (GTK_ACTIONABLE (button), "win.save");
+    gtk_box_append (GTK_BOX (row), button);
+}
 
 GtkWidget *
-vnr_message_area_new ()
+vnr_message_area_new (void)
 {
-    return (GtkWidget *) g_object_new (VNR_TYPE_MESSAGE_AREA, NULL);
-}
-
-static void
-cancel_button_cb(GtkWidget *widget, VnrMessageArea * msg_area)
-{
-    vnr_message_area_hide(msg_area);
-}
-
-static void
-vnr_message_area_initialize(VnrMessageArea * msg_area)
-{
-    msg_area->with_button = FALSE;
-    msg_area->hbox = gtk_hbox_new(FALSE, 7);
-    gtk_container_add(GTK_CONTAINER (msg_area), msg_area->hbox);
-    gtk_container_set_border_width(GTK_CONTAINER (msg_area->hbox), 7);
-
-    msg_area->image = gtk_image_new();
-    gtk_box_pack_start (GTK_BOX (msg_area->hbox), msg_area->image,
-                        FALSE, FALSE, 0);
-
-    msg_area->message = gtk_label_new (NULL);
-    gtk_label_set_line_wrap(GTK_LABEL (msg_area->message), TRUE);
-    gtk_label_set_selectable(GTK_LABEL(msg_area->message), TRUE);
-    gtk_box_pack_start (GTK_BOX (msg_area->hbox), msg_area->message,
-                        FALSE, FALSE, 0);
-
-    msg_area->button_box = gtk_vbutton_box_new();
-    gtk_box_pack_end(GTK_BOX (msg_area->hbox), msg_area->button_box,
-                     FALSE, FALSE, 0);
-
-    msg_area->user_button = gtk_button_new();
-    gtk_container_add(GTK_CONTAINER(msg_area->button_box),
-                      msg_area->user_button);
-
-    msg_area->cancel_button = gtk_button_new_from_stock(GTK_STOCK_CANCEL);
-    g_signal_connect(msg_area->cancel_button, "clicked",
-                     G_CALLBACK(cancel_button_cb), msg_area);
-    gtk_container_add(GTK_CONTAINER(msg_area->button_box),
-                      msg_area->cancel_button);
-
-    gtk_widget_hide(msg_area->hbox);
-    gtk_widget_set_state(GTK_WIDGET(msg_area), GTK_STATE_SELECTED);
-    gtk_widget_set_state(msg_area->button_box, GTK_STATE_NORMAL);
-    msg_area->initialized = TRUE;
-}
-
-static void
-vnr_message_area_init (VnrMessageArea * msg_area)
-{
-    msg_area->initialized = FALSE;
-}
-
-static void
-vnr_message_area_show_basic (VnrMessageArea *msg_area,
-                             gboolean critical,
-                             const char *message, gboolean close_image)
-{
-    char *warning;
-    if(!msg_area->initialized)
-    {
-        vnr_message_area_initialize(msg_area);
-    }
-
-    msg_area->is_critical = critical;
-
-    if(critical)
-        gtk_image_set_from_stock (GTK_IMAGE(msg_area->image),
-                                  GTK_STOCK_DIALOG_ERROR,
-                                  GTK_ICON_SIZE_DIALOG);
-    else
-        gtk_image_set_from_stock (GTK_IMAGE(msg_area->image),
-                                  GTK_STOCK_DIALOG_INFO,
-                                  GTK_ICON_SIZE_DIALOG);
-
-    msg_area->is_critical = critical;
-
-    warning = g_markup_printf_escaped ("<span weight=\"bold\">%s</span>",
-                                       message);
-
-    gtk_label_set_markup(GTK_LABEL(msg_area->message), warning);
-
-    g_free (warning);
-    if(close_image == TRUE)
-        vnr_window_close(msg_area->vnr_win);
-}
-
-void
-vnr_message_area_show (VnrMessageArea *msg_area,
-                       gboolean critical,
-                       const char *message, gboolean close_image)
-{
-    vnr_message_area_show_basic(msg_area, critical, message, close_image);
-
-
-    if(msg_area->with_button)
-    {
-        g_signal_handlers_disconnect_by_func (msg_area->user_button,
-                                              msg_area->c_handler,
-                                              msg_area);
-        msg_area->with_button = FALSE;
-    }
-
-    gtk_widget_show_all(GTK_WIDGET (msg_area->hbox));
-    gtk_widget_hide(GTK_WIDGET (msg_area->button_box));
-}
-
-void
-vnr_message_area_show_with_button (VnrMessageArea *msg_area,
-                                   gboolean critical,
-                                   const char *message,
-                                   gboolean close_image,
-                                   const gchar *button_stock_id,
-                                   GCallback c_handler)
-{
-    vnr_message_area_show_basic(msg_area, critical, message, close_image);
-
-    gtk_button_set_use_stock (GTK_BUTTON(msg_area->user_button), TRUE);
-    gtk_button_set_label (GTK_BUTTON(msg_area->user_button), button_stock_id);
-
-    if(msg_area->with_button)
-        g_signal_handlers_disconnect_by_func (msg_area->user_button,
-                                              msg_area->c_handler,
-                                              msg_area->vnr_win);
-    else
-        msg_area->with_button = TRUE;
-
-    msg_area->c_handler = c_handler;
-    g_signal_connect(msg_area->user_button, "clicked", c_handler, msg_area->vnr_win);
-
-    gtk_widget_show_all(GTK_WIDGET (msg_area->hbox));
-}
-
-void
-vnr_message_area_hide (VnrMessageArea *msg_area)
-{
-    gtk_widget_hide(GTK_WIDGET (msg_area->hbox));
-    if(msg_area->with_button)
-    {
-        g_signal_handlers_disconnect_by_func (msg_area->user_button,
-                                              msg_area->c_handler,
-                                              msg_area->vnr_win);
-        msg_area->with_button = FALSE;
-    }
-}
-
-gboolean
-vnr_message_area_is_visible (VnrMessageArea *msg_area)
-{
-    if(msg_area->initialized && gtk_widget_get_visible(GTK_WIDGET(msg_area)))
-        return TRUE;
-    else
-        return FALSE;
-}
-
-gboolean
-vnr_message_area_is_critical (VnrMessageArea *msg_area)
-{
-    if(msg_area->initialized && gtk_widget_get_visible(GTK_WIDGET(msg_area)) &&
-       msg_area->is_critical)
-        return TRUE;
-    else
-        return FALSE;
+    return g_object_new (VNR_TYPE_MESSAGE_AREA, NULL);
 }

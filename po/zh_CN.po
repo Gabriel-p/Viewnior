@@ -34,10 +34,6 @@ msgstr "Viewnior 选项"
 msgid "Open new image in: "
 msgstr "打开新图像时采用： "
 
-#: ../data/vnr-preferences-dialog.ui.h:3
-msgid "Desktop: "
-msgstr ""
-
 #: ../data/vnr-preferences-dialog.ui.h:4
 msgid "Smooth images when zoomed"
 msgstr "缩放图像时平滑处理"
@@ -383,14 +379,6 @@ msgstr "保存更改"
 #: ../src/vnr-window.c:1752
 msgid "Properties"
 msgstr "属性"
-
-#: ../src/vnr-window.c:1758
-msgid "Set as _Wallpaper"
-msgstr "设为桌面壁纸(_W)"
-
-#: ../src/vnr-window.c:1759
-msgid "Set the selected image as the desktop background"
-msgstr "把选中的图像设定为桌面背景"
 
 #: ../src/vnr-window.c:1764
 msgid "Open _With"

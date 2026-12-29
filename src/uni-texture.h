@@ -1,6 +1,9 @@
 /*
  * Copyright © 2009-2018 Siyan Panayotov <contact@siyanpanayotov.com>
  *
+ * Based on code by (see README for details):
+ * - Björn Lindqvist <bjourne@gmail.com>
+ *
  * This file is part of Viewnior.
  *
  * Viewnior is free software: you can redistribute it and/or modify
@@ -17,16 +20,18 @@
  * along with Viewnior.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#ifndef __UNI_ZOOM_H__
-#define __UNI_ZOOM_H__
+#ifndef __UNI_TEXTURE_H__
+#define __UNI_TEXTURE_H__
 
-#include <glib.h>
+#include <gtk/gtk.h>
 
 G_BEGIN_DECLS
 
-#define UNI_ZOOM_MIN 0.02
-#define UNI_ZOOM_MAX 20.0
-#define UNI_ZOOM_STEP 1.1
+void        uni_pixbuf_add_levels  (GdkPixbuf *pixbuf);
+GdkTexture *uni_texture_new        (GdkPixbuf *pixbuf);
+void        uni_texture_snapshot   (GdkTexture *texture, GtkWidget *widget,
+                                    GtkSnapshot *snapshot, const graphene_rect_t *bounds,
+                                    gboolean smooth);
 
 G_END_DECLS
-#endif /* __UNI_ZOOM_H__ */
+#endif /* __UNI_TEXTURE_H__ */

@@ -36,10 +36,6 @@ msgstr "Viewnior nuostatos"
 msgid "Open new image in: "
 msgstr "Atverti naują paveikslą naudojant: "
 
-#: ../data/vnr-preferences-dialog.ui.h:3
-msgid "Desktop: "
-msgstr "Darbalaukis: "
-
 #: ../data/vnr-preferences-dialog.ui.h:4
 msgid "Smooth images when zoomed"
 msgstr "Glodinti pakeisto mastelio paveikslus"
@@ -395,14 +391,6 @@ msgstr "_Savybės"
 #: ../src/vnr-window.c:1753
 msgid "Properties"
 msgstr "Savybės"
-
-#: ../src/vnr-window.c:1758
-msgid "Set as _Wallpaper"
-msgstr "Nustatyti kaip _darbalaukio foną"
-
-#: ../src/vnr-window.c:1759
-msgid "Set the selected image as the desktop background"
-msgstr "Nustatyti pasirinktą paveikslą kaip darbalaukio foną"
 
 #: ../src/vnr-window.c:1764
 msgid "Open _With"

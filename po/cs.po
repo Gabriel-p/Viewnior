@@ -34,10 +34,6 @@ msgstr "Nastavení Viewnior"
 msgid "Open new image in: "
 msgstr "Otevřít nový obrázek: "
 
-#: ../data/vnr-preferences-dialog.ui.h:3
-msgid "Desktop: "
-msgstr "Plocha: "
-
 #: ../data/vnr-preferences-dialog.ui.h:4
 msgid "Smooth images when zoomed"
 msgstr "Obrázky při zvětšování vyhladit"
@@ -392,14 +388,6 @@ msgstr "_Vlastnosti"
 #: ../src/vnr-window.c:1753
 msgid "Properties"
 msgstr "Vlastnosti"
-
-#: ../src/vnr-window.c:1758
-msgid "Set as _Wallpaper"
-msgstr "Nastavit jako _tapetu plochy"
-
-#: ../src/vnr-window.c:1759
-msgid "Set the selected image as the desktop background"
-msgstr "Nastavit vybraný obrázek jako pozadí plochy"
 
 #: ../src/vnr-window.c:1764
 msgid "Open _With"

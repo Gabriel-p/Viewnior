@@ -20,122 +20,112 @@
  * along with Viewnior.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <config.h>
 #include <exiv2/exiv2.hpp>
-#include <iostream>
+#include <glib/gi18n.h>
+#include <string>
 
 #include "uni-exiv2.hpp"
 
-#define ARRAY_SIZE(array) (sizeof array/sizeof(array[0]))
+typedef Exiv2::ExifData::const_iterator (*ExifDataFinder)(const Exiv2::ExifData& ed);
 
-static Exiv2::Image::AutoPtr cached_image;
+static const struct {
+    const char *key;
+    const char *label;
+    ExifDataFinder finder;
+} exif_tags[] = {
+    { "Exif.Image.UniqueCameraModel", N_("Camera make"), Exiv2::make },
+    { "Exif.Image.LocalizedCameraModel", N_("Camera model"), Exiv2::model },
+    { "Exif.Photo.DateTimeOriginal", N_("Date Taken"), NULL },
+    { "Exif.Photo.ExposureTime", N_("Exposure time"), Exiv2::exposureTime },
+    { "Exif.Photo.ExposureMode", N_("Exposure mode"), Exiv2::exposureMode },
+    { "Exif.Photo.ApertureValue", N_("Aperture Value"), NULL },
+    { "Exif.Photo.ISOSpeedRatings", N_("ISO speed"), Exiv2::isoSpeed },
+    { "Exif.Photo.Flash", N_("Flash"), NULL },
+    { "Exif.Photo.MeteringMode", N_("Metering mode"), Exiv2::meteringMode },
+    { "Exif.Image.FocalLength", N_("Focal length"), Exiv2::focalLength },
+    { "Exif.Image.Software", N_("Software"), NULL },
+    { "Exif.Image.ImageDescription", N_("Image description"), NULL },
+    { "Exif.Photo.UserComment", N_("User comment"), NULL }
+};
 
-extern "C"
+static const struct {
+    const char *key;
+    const char *label;
+} iptc_tags[] = {
+    { "Iptc.Application2.Caption", N_("Description") },
+    { "Iptc.Application2.Copyright", N_("Copyright") },
+    { "Iptc.Application2.Byline", N_("Author") }
+};
+
+/* Exiv2 only reports problems through exceptions and its log. Neither may reach
+ * the C code; an image without readable metadata is nothing unusual. */
+
 void
-uni_read_exiv2_map(const char *uri, void (*callback)(const char*, const char*, void*), void *user_data)
+uni_read_exiv2_map (const char *path, UniMetadataFunc callback, void *user_data)
 {
-    Exiv2::LogMsg::setLevel(Exiv2::LogMsg::mute);
+    Exiv2::LogMsg::setLevel (Exiv2::LogMsg::mute);
+
     try {
-        Exiv2::Image::AutoPtr image = Exiv2::ImageFactory::open(uri);
-        if ( image.get() == 0 ) {
-            return;
+        auto image = Exiv2::ImageFactory::open (std::string (path));
+        image->readMetadata ();
+
+        const Exiv2::ExifData &exif = image->exifData ();
+        for (const auto &tag : exif_tags) {
+            auto pos = tag.finder ? tag.finder (exif)
+                                  : exif.findKey (Exiv2::ExifKey (tag.key));
+            if (pos != exif.end ())
+                callback (_(tag.label), pos->print (&exif).c_str (), user_data);
         }
 
-        image->readMetadata();
-        Exiv2::ExifData &exifData = image->exifData();
-        Exiv2::IptcData &iptcData = image->iptcData();
+        std::string comment = image->comment ();
+        if (!comment.empty ())
+            callback (_("Comment"), comment.c_str (), user_data);
 
-        if ( !exifData.empty() ) {
-            for ( uint i = 0; i < ARRAY_SIZE(exifDataDictionary); i++ ) {
-                ExifDataDictionary dict = exifDataDictionary[i];
-
-                Exiv2::ExifData::const_iterator pos;
-                if ( dict.finder == NULL ) {
-                    Exiv2::ExifKey key(dict.key);
-                    pos = exifData.findKey(key);
-                } else {
-                    pos = dict.finder(exifData);
-                }
-
-                if ( pos != exifData.end() ) {
-                    callback(dict.label, pos->print(&exifData).c_str(), user_data);
-                }
-            }
+        const Exiv2::IptcData &iptc = image->iptcData ();
+        for (const auto &tag : iptc_tags) {
+            auto pos = iptc.findKey (Exiv2::IptcKey (tag.key));
+            if (pos != iptc.end ())
+                callback (_(tag.label), pos->toString ().c_str (), user_data);
         }
-
-        std::string comment = image->comment();
-        if ( ! comment.empty() ) {
-            callback( _("Comment"), comment.c_str(), user_data );
-        }
-
-        if ( !iptcData.empty() ) {
-            for ( uint i = 0; i < ARRAY_SIZE(iptcDataDictionary); i++ ) {
-                IptcDataDictionary dict = iptcDataDictionary[i];
-
-                Exiv2::IptcKey key(dict.key);
-                Exiv2::IptcData::const_iterator pos;
-                pos = iptcData.findKey(key);
-
-                if ( pos != iptcData.end() ) {
-                    callback(dict.label, pos->value().toString().c_str(), user_data);
-                }
-            }
-        }
-    } catch (Exiv2::AnyError& e) {
-        std::cerr << "Exiv2: '" << e << "'\n";
+    } catch (const std::exception &e) {
+        g_debug ("Exiv2: %s", e.what ());
     }
 }
 
-extern "C"
-int
-uni_read_exiv2_to_cache(const char *uri)
+void
+uni_exiv2_copy_metadata (const char *path, char **buffer, gsize *length)
 {
-    Exiv2::LogMsg::setLevel(Exiv2::LogMsg::mute);
-
-    if ( cached_image.get() != NULL ) {
-        cached_image->clearMetadata();
-        cached_image.reset(NULL);
-    }
+    Exiv2::LogMsg::setLevel (Exiv2::LogMsg::mute);
 
     try {
-        cached_image = Exiv2::ImageFactory::open(uri);
-        if ( cached_image.get() == 0 ) {
-            return 1;
-        }
+        auto source = Exiv2::ImageFactory::open (std::string (path));
+        source->readMetadata ();
 
-        cached_image->readMetadata();
-    } catch (Exiv2::AnyError& e) {
-        std::cerr << "Exiv2: '" << e << "'\n";
+        auto target = Exiv2::ImageFactory::open ((const Exiv2::byte *) *buffer, *length);
+        target->readMetadata ();
+        target->setMetadata (*source);
+
+        /* The saved pixels are upright. Keeping the old tag would make every
+         * program turn the image a second time. */
+        Exiv2::ExifData &exif = target->exifData ();
+        auto orientation = exif.findKey (Exiv2::ExifKey ("Exif.Image.Orientation"));
+        if (orientation != exif.end ())
+            *orientation = uint16_t (1);
+
+        target->writeMetadata ();
+
+        Exiv2::BasicIo &io = target->io ();
+        gsize size = io.size ();
+        io.seek (0, Exiv2::BasicIo::beg);
+        Exiv2::byte *data = (Exiv2::byte *) g_malloc (size);
+        if (size > 0 && (gsize) io.read (data, size) == size) {
+            g_free (*buffer);
+            *buffer = (char *) data;
+            *length = size;
+        } else
+            g_free (data);
+    } catch (const std::exception &e) {
+        g_debug ("Exiv2: %s", e.what ());
     }
-
-    return 0;
-}
-
-extern "C"
-int
-uni_write_exiv2_from_cache(const char *uri)
-{
-    Exiv2::LogMsg::setLevel(Exiv2::LogMsg::mute);
-
-    if ( cached_image.get() == NULL ) {
-        return 1;
-    }
-
-    try {
-        Exiv2::Image::AutoPtr image = Exiv2::ImageFactory::open(uri);
-        if ( image.get() == 0 ) {
-            return 2;
-        }
-
-        image->setMetadata( *cached_image );
-        image->writeMetadata();
-
-        cached_image->clearMetadata();
-        cached_image.reset(NULL);
-
-        return 0;
-    } catch (Exiv2::AnyError& e) {
-        std::cerr << "Exiv2: '" << e << "'\n";
-    }
-
-    return 0;
 }

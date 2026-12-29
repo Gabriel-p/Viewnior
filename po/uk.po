@@ -35,10 +35,6 @@ msgstr "Налаштування Viewnior"
 msgid "Open new image in: "
 msgstr "Відкрити нове зображення в: "
 
-#: ../data/vnr-preferences-dialog.ui.h:3
-msgid "Desktop: "
-msgstr "Стільниця: "
-
 #: ../data/vnr-preferences-dialog.ui.h:4
 msgid "Smooth images when zoomed"
 msgstr "Зглажувати зображення при збільшенні"
@@ -396,14 +392,6 @@ msgstr "_Властивості"
 #: ../src/vnr-window.c:1753
 msgid "Properties"
 msgstr "Властивості"
-
-#: ../src/vnr-window.c:1758
-msgid "Set as _Wallpaper"
-msgstr "Встановити як_Шпалери"
-
-#: ../src/vnr-window.c:1759
-msgid "Set the selected image as the desktop background"
-msgstr "Встановити обране зображення як тло робочого столу"
 
 #: ../src/vnr-window.c:1764
 msgid "Open _With"

@@ -20,473 +20,152 @@
  * along with Viewnior.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <config.h>
+
 #include "uni-nav.h"
-#include "uni-utils.h"
+#include "uni-texture.h"
 
+struct _UniNav {
+    GtkWidget parent;
 
-G_DEFINE_TYPE (UniNav, uni_nav, GTK_TYPE_WINDOW);
+    UniImageView *view;
+    int size;
+    gboolean interactive;
 
-/*************************************************************/
-/***** Static stuff ******************************************/
-/*************************************************************/
-static gdouble
-uni_nav_get_zoom (UniNav * nav)
-{
-    GdkPixbuf *pixbuf = uni_image_view_get_pixbuf (nav->view);
-
-    /* If there is no image, we can't get it's width and height */
-    if (!pixbuf)
-    {
-        return 0.0;
-    }
-
-    int img_width = gdk_pixbuf_get_width (pixbuf);
-    int img_height = gdk_pixbuf_get_height (pixbuf);
-
-    gdouble width_zoom = (gdouble) UNI_NAV_MAX_WIDTH / (gdouble) img_width;
-    gdouble height_zoom = (gdouble) UNI_NAV_MAX_HEIGHT / (gdouble) img_height;
-    return MIN (width_zoom, height_zoom);
-}
-
-
-static Size
-uni_nav_get_preview_size (UniNav * nav)
-{
-    GdkPixbuf *pixbuf = uni_image_view_get_pixbuf (nav->view);
-    if (!pixbuf)
-        return (Size)
-    {
-    UNI_NAV_MAX_WIDTH, UNI_NAV_MAX_HEIGHT};
-    int img_width = gdk_pixbuf_get_width (pixbuf);
-    int img_height = gdk_pixbuf_get_height (pixbuf);
-
-    gdouble zoom = uni_nav_get_zoom (nav);
-
-    Size s;
-    s.width = (int) (img_width * zoom + 0.5);
-    s.height = (int) (img_height * zoom + 0.5);
-    return s;
-}
-
-static gdouble
-uni_nav_get_zoom2nav_factor (UniNav * nav)
-{
-    gdouble nav_zoom = uni_nav_get_zoom (nav);
-    gdouble view_zoom = nav->view->zoom;
-    return view_zoom / nav_zoom;
-}
-
-static GdkRectangle
-gtk_image_get_current_rectangle (UniNav * nav)
-{
-    GdkRectangle rect = {0, 0, 0, 0};
-    uni_image_view_get_viewport (nav->view, &rect);
-
-    /* Convert Zoom space to Nav space coordinates. */
-    gdouble zoom2nav_factor = uni_nav_get_zoom2nav_factor (nav);
-    rect.x = (gdouble) rect.x / zoom2nav_factor;
-    rect.y = (gdouble) rect.y / zoom2nav_factor;
-    rect.width = (gdouble) rect.width / zoom2nav_factor;
-    rect.height = (gdouble) rect.height / zoom2nav_factor;
-
-    return rect;
-}
-
-static void
-uni_nav_draw_rectangle (UniNav * nav, gboolean clear_last)
-{
-    GdkWindow * window;
-    GdkRectangle rect;
-
-    window = gtk_widget_get_window (nav->preview);
-    rect = gtk_image_get_current_rectangle (nav);
-
-    /* Clear the last drawn rectangle. */
-    if (clear_last)
-        gdk_draw_rectangle (window, nav->gc, FALSE,
-                            nav->last_rect.x, nav->last_rect.y,
-                            nav->last_rect.width, nav->last_rect.height);
-
-    gdk_draw_rectangle (window, nav->gc, FALSE,
-                        rect.x, rect.y, rect.width, rect.height);
-    nav->last_rect = rect;
-}
-
-static void
-uni_nav_update_position (UniNav * nav)
-{
-    /* If the Navigation is opened, we don't have to move it again! */
-    if (gtk_widget_get_visible (GTK_WIDGET (nav)))
-    {
-        return;
-    }
-
-    int off_x, off_y, x, y;
-    GdkRectangle rect;
-
-    /* Calculate position of popup. */
-    Size pw = uni_nav_get_preview_size (nav);
-
-    rect = gtk_image_get_current_rectangle (nav);
-
-    /* 3 is the rectangle's line width, defined in nav->gc */
-    off_x = rect.x + rect.width / 2 + 3;
-    off_y = rect.y + rect.height / 2 + 3;
-
-    x = nav->center_x - off_x;
-    y = nav->center_y - off_y;
-
-    /* Popup shoudn't be out of the screen */
-    x = CLAMP (x, 0, gdk_screen_width () - pw.width);
-    y = CLAMP (y, 0, gdk_screen_height () - pw.height);
-    gtk_window_move (GTK_WINDOW (nav), x, y);
-}
-
-static void
-uni_nav_update_pixbuf (UniNav * nav)
-{
-    if (nav->pixbuf)
-    {
-        g_object_unref (nav->pixbuf);
-        nav->pixbuf = NULL;
-    }
-    GdkPixbuf *pixbuf = uni_image_view_get_pixbuf (nav->view);
-    if (!pixbuf)
-        return;
-
-    Size pw = uni_nav_get_preview_size (nav);
-
-    nav->pixbuf = gdk_pixbuf_new (gdk_pixbuf_get_colorspace (pixbuf),
-                                  gdk_pixbuf_get_has_alpha (pixbuf),
-                                  8, pw.width, pw.height);
-    uni_pixbuf_scale_blend (pixbuf, nav->pixbuf,
-                            0, 0, pw.width, pw.height,
-                            0, 0,
-                            uni_nav_get_zoom (nav),
-                            GDK_INTERP_BILINEAR, 0, 0);
-    // Lower the flag so the pixbuf isn't recreated more than
-    // necessarily.
-    nav->update_when_shown = FALSE;
-}
-
-
-/*************************************************************/
-/***** Private signal handlers *******************************/
-/*************************************************************/
-static gboolean
-uni_nav_expose_drawing_area (GtkWidget * widget,
-                             GdkEventExpose * ev, UniNav * nav)
-{
-    GdkWindow * window;
-    GtkStyle * style;
-
-    if (!nav->pixbuf)
-        return FALSE;
-
-    window = gtk_widget_get_window (nav->preview);
-    style = gtk_widget_get_style (nav->preview);
-
-    gdk_draw_pixbuf (window, style->white_gc, nav->pixbuf,
-                     0, 0, 0, 0, -1, -1, GDK_RGB_DITHER_MAX, 0, 0);
-    uni_nav_draw_rectangle (nav, FALSE);
-    uni_nav_update_position (nav);
-    return TRUE;
-}
-
-/**
- * uni_nav_key_press:
- *
- * Keyboard events are catched just to forward them to the
- * #UniImageView which responds to them. That way, keyboard navigation
- * in #UniNav behaves consistently with #UniImageView.
- **/
-static int
-uni_nav_key_press (GtkWidget * widget, GdkEventKey * ev)
-{
-    UniNav *nav = UNI_NAV (widget);
-    int retval = gtk_bindings_activate (GTK_OBJECT (nav->view),
-                                        ev->keyval,
-                                        ev->state);
-    uni_nav_draw_rectangle (nav, TRUE);
-    return retval;
-}
-
-static int
-uni_nav_motion_notify (GtkWidget * widget, GdkEventMotion * ev)
-{
-    UniNav *nav = UNI_NAV (widget);
-    int mx, my;
-    gdk_window_get_pointer (gtk_widget_get_window (widget), &mx, &my, NULL);
-
-    /* Make coordinates relative to window. */
-    mx -= 4;
-    my -= 4;
-
-    /* Convert Nav space to Zoom space coordinates. */
-    gdouble zoom2nav_factor = uni_nav_get_zoom2nav_factor (nav);
-    GdkRectangle rect;
-    uni_image_view_get_viewport (nav->view, &rect);
-
-    /* Convert Zoom space to Nav space coordinates. */
-    rect.width = (gdouble) rect.width / zoom2nav_factor;
-    rect.height = (gdouble) rect.height / zoom2nav_factor;
-
-    /* Subtract half of the XOR rectangles size from the coordinates. */
-    mx -= (rect.width / 2);
-    my -= (rect.height / 2);
-
-    /* Do the adjusted coordinate conversion. */
-    int zoom_x_ofs = mx * zoom2nav_factor;
-    int zoom_y_ofs = my * zoom2nav_factor;
-
-    uni_image_view_set_offset (nav->view, zoom_x_ofs, zoom_y_ofs, TRUE);
-    uni_nav_draw_rectangle (nav, TRUE);
-
-    return TRUE;
-}
-
-static void
-uni_nav_pixbuf_changed (UniNav * nav)
-{
-    Size pw = uni_nav_get_preview_size (nav);
-
-    // Set the new size and position of the preview.
-    gtk_widget_set_size_request (GTK_WIDGET (nav->preview),
-                                 pw.width, pw.height);
-    uni_nav_update_position (nav);
-
-    // If the widget is showing, then create the downsampled pixbuf.
-    // Otherwise, just set a flag so that it is done later.
-    nav->update_when_shown = TRUE;
-    if (!gtk_widget_get_visible (GTK_WIDGET(nav)))
-        return;
-    uni_nav_update_pixbuf (nav);
-    gtk_widget_queue_draw (GTK_WIDGET (nav));
-}
-
-/**
- * uni_nav_zoom_changed:
- *
- * Callback that is called whenever the zoom of the #UniImageView
- * changes.
- *
- * This function is needed because the zoom of the view may change
- * after a call to uni_image_view_set_zoom() due to the widget being
- * queued for size allocation.
- **/
-static void
-uni_nav_zoom_changed (UniNav * nav)
-{
-    uni_nav_draw_rectangle (nav, TRUE);
-}
-
-/**
- * uni_nav_button_released:
- *
- * Callback that is called whenever a mouse button is released. If LMB
- * is released, the nav is hidden.
- **/
-static void
-uni_nav_button_released (UniNav * nav, GdkEventButton * ev)
-{
-    if (ev->button != 1)
-        return;
-    uni_nav_release (nav);
-    gtk_widget_hide (GTK_WIDGET (nav));
-}
-
-static void
-uni_nav_realize (GtkWidget * widget)
-{
-    GTK_WIDGET_CLASS (uni_nav_parent_class)->realize (widget);
-    UniNav *nav = UNI_NAV (widget);
-    nav->gc = gdk_gc_new (gtk_widget_get_window (widget));
-    gdk_gc_set_function (nav->gc, GDK_INVERT);
-    gdk_gc_set_line_attributes (nav->gc,
-                                3,
-                                GDK_LINE_SOLID, GDK_CAP_BUTT, GDK_JOIN_MITER);
-}
-
-static void
-uni_nav_unrealize (GtkWidget * widget)
-{
-    g_object_unref (UNI_NAV (widget)->gc);
-    GTK_WIDGET_CLASS (uni_nav_parent_class)->unrealize (widget);
-}
-
-/*************************************************************/
-/***** Stuff that deals with the type ************************/
-/*************************************************************/
-static void
-uni_nav_init (UniNav * nav)
-{
-    nav->view = NULL;
-    nav->gc = NULL;
-    nav->last_rect = (GdkRectangle)
-    {
-    -1, -1, -1, -1};
-    nav->update_when_shown = FALSE;
-
-    GtkWidget *out_frame = gtk_frame_new (NULL);
-    gtk_frame_set_shadow_type (GTK_FRAME (out_frame), GTK_SHADOW_OUT);
-    gtk_container_add (GTK_CONTAINER (nav), out_frame);
-
-    nav->preview = gtk_drawing_area_new ();
-    gtk_container_add (GTK_CONTAINER (out_frame), nav->preview);
-    g_signal_connect (G_OBJECT (nav->preview),
-                      "expose_event",
-                      G_CALLBACK (uni_nav_expose_drawing_area), nav);
-}
-
-static void
-uni_nav_finalize (GObject * object)
-{
-    UniNav *nav = UNI_NAV (object);
-    if (nav->pixbuf)
-    {
-        g_object_unref (nav->pixbuf);
-        nav->pixbuf = NULL;
-    }
-
-    /* Chain up. */
-    G_OBJECT_CLASS (uni_nav_parent_class)->finalize (object);
-}
-
-enum {
-    PROP_IMAGE_VIEW = 1
+    double start_x;
+    double start_y;
 };
 
-static void
-uni_nav_set_property (GObject * object,
-                      guint prop_id, const GValue * value, GParamSpec * pspec)
+G_DEFINE_FINAL_TYPE (UniNav, uni_nav, GTK_TYPE_WIDGET)
+
+static gboolean
+get_thumbnail_rect (UniNav *nav, graphene_rect_t *rect)
 {
-    UniNav *nav = UNI_NAV (object);
-    if (prop_id == PROP_IMAGE_VIEW)
+    GdkTexture *texture = uni_image_view_get_texture (nav->view);
+    double width, height, zoom;
+
+    if (!texture)
+        return FALSE;
+
+    width = gdk_texture_get_width (texture);
+    height = gdk_texture_get_height (texture);
+    zoom = MIN (1.0, nav->size / MAX (width, height));
+    width = MAX (width * zoom, 1);
+    height = MAX (height * zoom, 1);
+
+    graphene_rect_init (rect, (gtk_widget_get_width (GTK_WIDGET (nav)) - width) / 2,
+                        (gtk_widget_get_height (GTK_WIDGET (nav)) - height) / 2,
+                        width, height);
+    return TRUE;
+}
+
+static void
+uni_nav_snapshot (GtkWidget *widget, GtkSnapshot *snapshot)
+{
+    UniNav *nav = UNI_NAV (widget);
+    graphene_rect_t rect, part;
+
+    if (!get_thumbnail_rect (nav, &rect))
+        return;
+
+    uni_texture_snapshot (uni_image_view_get_texture (nav->view), widget, snapshot, &rect, TRUE);
+
+    if (nav->interactive)
     {
-        nav->view = g_value_get_object (value);
+        const GdkRGBA black = { 0, 0, 0, 1 }, white = { 1, 1, 1, 1 };
+        GskRoundedRect frame;
 
-        /* Give initial state to the widget. */
-        uni_nav_pixbuf_changed (nav);
+        uni_image_view_get_viewport (nav->view, &part);
+        graphene_rect_init (&part, rect.origin.x + part.origin.x * rect.size.width,
+                            rect.origin.y + part.origin.y * rect.size.height,
+                            part.size.width * rect.size.width,
+                            part.size.height * rect.size.height);
 
-        g_signal_connect_swapped (G_OBJECT (nav->view), "pixbuf_changed",
-                                  G_CALLBACK (uni_nav_pixbuf_changed), nav);
+        /* Two colors, to stand out from any image */
+        gsk_rounded_rect_init_from_rect (&frame, &part, 0);
+        gtk_snapshot_append_border (snapshot, &frame, (float[4]) { 2, 2, 2, 2 },
+                                    (GdkRGBA[4]) { black, black, black, black });
+        graphene_rect_inset (&part, 1, 1);
+        gsk_rounded_rect_init_from_rect (&frame, &part, 0);
+        gtk_snapshot_append_border (snapshot, &frame, (float[4]) { 1, 1, 1, 1 },
+                                    (GdkRGBA[4]) { white, white, white, white });
     }
-    else
-        G_OBJECT_WARN_INVALID_PROPERTY_ID (object, prop_id, pspec);
 }
 
 static void
-uni_nav_class_init (UniNavClass * klass)
+uni_nav_measure (GtkWidget *widget, GtkOrientation orientation, int for_size,
+                 int *minimum, int *natural, int *minimum_baseline, int *natural_baseline)
 {
-    GObjectClass *object_class = G_OBJECT_CLASS (klass);
-    object_class->finalize = uni_nav_finalize;
-    object_class->set_property = uni_nav_set_property;
+    *minimum = *natural = UNI_NAV (widget)->size;
+}
 
-    GParamSpec *pspec = g_param_spec_object ("view",
-                                             "Image View",
-                                             "Image View to navigate",
-                                             UNI_TYPE_IMAGE_VIEW,
-                                             G_PARAM_CONSTRUCT_ONLY |
-                                             G_PARAM_WRITABLE);
-    g_object_class_install_property (object_class, PROP_IMAGE_VIEW, pspec);
+static void
+scroll_to (UniNav *nav, double x, double y)
+{
+    graphene_rect_t rect;
 
+    if (get_thumbnail_rect (nav, &rect))
+        uni_image_view_center_on (nav->view, (x - rect.origin.x) / rect.size.width,
+                                  (y - rect.origin.y) / rect.size.height);
+}
+
+static void
+drag_begin_cb (GtkGestureDrag *gesture, double x, double y, UniNav *nav)
+{
+    nav->start_x = x;
+    nav->start_y = y;
+    scroll_to (nav, x, y);
+}
+
+static void
+drag_update_cb (GtkGestureDrag *gesture, double dx, double dy, UniNav *nav)
+{
+    scroll_to (nav, nav->start_x + dx, nav->start_y + dy);
+}
+
+static void
+uni_nav_class_init (UniNavClass *klass)
+{
     GtkWidgetClass *widget_class = GTK_WIDGET_CLASS (klass);
-    widget_class->key_press_event = uni_nav_key_press;
-    widget_class->motion_notify_event = uni_nav_motion_notify;
-    widget_class->realize = uni_nav_realize;
-    widget_class->unrealize = uni_nav_unrealize;
+
+    widget_class->snapshot = uni_nav_snapshot;
+    widget_class->measure = uni_nav_measure;
 }
 
-/**
- * uni_nav_new:
- * @view: a #UniImageView.
- * @returns: a new #UniNav showing the view.
- *
- * Creates a new #UniNav for showing thumbnails of the view. The
- * default values are is pixbuf=NULL.
- **/
+static void
+uni_nav_init (UniNav *nav)
+{
+}
+
 GtkWidget *
-uni_nav_new (UniImageView * view)
+uni_nav_new (UniImageView *view, int size, gboolean interactive)
 {
-    g_return_val_if_fail (view, NULL);
+    UniNav *nav = g_object_new (UNI_TYPE_NAV, NULL);
+    GtkAdjustment *hadj, *vadj;
 
-    gpointer data = g_object_new (UNI_TYPE_NAV,
-                                  "type", GTK_WINDOW_POPUP,
-                                  /* The window must be non-resizable, otherwise it will not
-                                     respond correctly to size requests which shrinks it. */
-                                  "resizable", FALSE,
-                                  "view", view,
-                                  NULL);
-    return GTK_WIDGET (data);
-}
+    nav->view = view;
+    nav->size = size;
+    nav->interactive = interactive;
 
-/*************************************************************/
-/***** Actions ***********************************************/
-/*************************************************************/
-void
-uni_nav_grab (UniNav * nav)
-{
-    GtkWidget *preview = nav->preview;
-    GdkWindow *window;
+    g_signal_connect_object (view, "view-changed", G_CALLBACK (gtk_widget_queue_draw),
+                             nav, G_CONNECT_SWAPPED);
 
-    gtk_grab_add (preview);
+    if (interactive)
+    {
+        GtkGesture *drag = gtk_gesture_drag_new ();
 
-    GdkCursor *cursor = gdk_cursor_new (GDK_FLEUR);
-    int mask = (GDK_POINTER_MOTION_MASK
-                | GDK_POINTER_MOTION_HINT_MASK
-                | GDK_BUTTON_RELEASE_MASK | GDK_EXTENSION_EVENTS_ALL);
-    window = gtk_widget_get_window (preview);
-    gdk_pointer_grab (window, TRUE, mask, window, cursor, 0);
-    gdk_cursor_unref (cursor);
+        g_object_get (view, "hadjustment", &hadj, "vadjustment", &vadj, NULL);
+        g_signal_connect_object (hadj, "value-changed", G_CALLBACK (gtk_widget_queue_draw),
+                                 nav, G_CONNECT_SWAPPED);
+        g_signal_connect_object (vadj, "value-changed", G_CALLBACK (gtk_widget_queue_draw),
+                                 nav, G_CONNECT_SWAPPED);
+        g_object_unref (hadj);
+        g_object_unref (vadj);
 
-    /* Capture keyboard events. */
-    gdk_keyboard_grab (window, TRUE, GDK_CURRENT_TIME);
-    gtk_widget_grab_focus (preview);
-}
+        g_signal_connect (drag, "drag-begin", G_CALLBACK (drag_begin_cb), nav);
+        g_signal_connect (drag, "drag-update", G_CALLBACK (drag_update_cb), nav);
+        gtk_widget_add_controller (GTK_WIDGET (nav), GTK_EVENT_CONTROLLER (drag));
+    }
 
-void
-uni_nav_release (UniNav * nav)
-{
-    gdk_pointer_ungrab (GDK_CURRENT_TIME);
-
-    /* Release keyboard focus. */
-    gdk_keyboard_ungrab (GDK_CURRENT_TIME);
-    gtk_grab_remove (nav->preview);
-}
-
-
-
-/*************************************************************/
-/***** Runner function ***************************************/
-/*************************************************************/
-/**
- * uni_nav_show_and_grab:
- * @nav: a #UniNav
- * @center_x: x coordinate of center position
- * @center_y: y coordinate of center position
- *
- * Show the #UniNav centered around the point (@center_x,
- * @center_y) and grab mouse and keyboard events. The grab continues
- * until a button release event is received which causes the widget to
- * hide.
- **/
-void
-uni_nav_show_and_grab (UniNav * nav, int center_x, int center_y)
-{
-    nav->center_x = center_x;
-    nav->center_y = center_y;
-    uni_nav_update_position (nav);
-
-    if (nav->update_when_shown)
-        uni_nav_update_pixbuf (nav);
-
-
-    /* Connect signals and run! */
-    gtk_widget_show_all (GTK_WIDGET (nav));
-    uni_nav_grab (nav);
-
-    g_signal_connect (G_OBJECT (nav), "button-release-event",
-                      G_CALLBACK (uni_nav_button_released), NULL);
-    g_signal_connect_swapped (G_OBJECT (nav->view), "zoom_changed",
-                              G_CALLBACK (uni_nav_zoom_changed), nav);
+    return GTK_WIDGET (nav);
 }

@@ -35,10 +35,6 @@ msgstr "Inställningar för Viewnior"
 msgid "Open new image in: "
 msgstr "Öppna ny bild i: "
 
-#: ../data/vnr-preferences-dialog.ui.h:3
-msgid "Desktop: "
-msgstr "Skrivbord: "
-
 #: ../data/vnr-preferences-dialog.ui.h:4
 msgid "Smooth images when zoomed"
 msgstr "Mjuka upp bilder vid zoomning"
@@ -392,14 +388,6 @@ msgstr "Egenska_per"
 #: ../src/vnr-window.c:1753
 msgid "Properties"
 msgstr "Egenskaper"
-
-#: ../src/vnr-window.c:1758
-msgid "Set as _Wallpaper"
-msgstr "Ställ in som skrivbordsbak_grund"
-
-#: ../src/vnr-window.c:1759
-msgid "Set the selected image as the desktop background"
-msgstr "Ange markerad bild som skrivbordsbakgrund"
 
 #: ../src/vnr-window.c:1764
 msgid "Open _With"

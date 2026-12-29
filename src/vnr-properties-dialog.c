@@ -17,388 +17,227 @@
  * along with Viewnior.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <libintl.h>
-#include <glib/gstdio.h>
+#include <config.h>
 #include <glib/gi18n.h>
-#define _(String) gettext (String)
 
-#include <time.h>
-#include <locale.h>
 #include "vnr-properties-dialog.h"
-#include "vnr-file.h"
-#include "vnr-tools.h"
+#include "vnr-window.h"
+#include "uni-nav.h"
 #include "uni-exiv2.hpp"
 
-G_DEFINE_TYPE (VnrPropertiesDialog, vnr_properties_dialog, GTK_TYPE_DIALOG);
+enum { NAME, TYPE, SIZE, WIDTH, HEIGHT, MODIFIED, N_ROWS };
 
-static void vnr_properties_dialog_update_metadata(VnrPropertiesDialog *dialog);
+struct _VnrPropertiesDialog {
+    GtkWindow parent;
 
-static gboolean
-key_press_cb (GtkWidget *widget, GdkEventKey *event, gpointer user_data)
+    GtkWidget *location;
+    GtkWidget *values[N_ROWS];
+    GtkWidget *metadata;
+    int metadata_rows;
+};
+
+G_DEFINE_FINAL_TYPE (VnrPropertiesDialog, vnr_properties_dialog, GTK_TYPE_WINDOW)
+
+static GtkWidget *
+new_name_label (const char *markup)
 {
-    if(event->keyval == GDK_KEY_Escape)
+    GtkWidget *label = gtk_label_new (NULL);
+
+    gtk_label_set_markup (GTK_LABEL (label), markup);
+    gtk_label_set_xalign (GTK_LABEL (label), 0);
+    gtk_widget_set_valign (label, GTK_ALIGN_START);
+    return label;
+}
+
+static GtkWidget *
+new_value_label (const char *text)
+{
+    GtkWidget *label = gtk_label_new (text);
+
+    gtk_label_set_selectable (GTK_LABEL (label), TRUE);
+    gtk_widget_set_focusable (label, FALSE);
+    gtk_label_set_xalign (GTK_LABEL (label), 0);
+    gtk_label_set_wrap (GTK_LABEL (label), TRUE);
+    gtk_label_set_wrap_mode (GTK_LABEL (label), PANGO_WRAP_WORD_CHAR);
+    /* Fixed, or the window would be as high as if the text was wrapped a lot */
+    gtk_label_set_width_chars (GTK_LABEL (label), 40);
+    gtk_label_set_max_width_chars (GTK_LABEL (label), 40);
+    return label;
+}
+
+static void
+add_metadata_cb (const char *name, const char *value, void *data)
+{
+    VnrPropertiesDialog *dialog = data;
+    char *markup = g_markup_printf_escaped ("<b>%s:</b>", name);
+    char *text = g_utf8_make_valid (value, -1);
+
+    gtk_grid_attach (GTK_GRID (dialog->metadata), new_name_label (markup),
+                     0, dialog->metadata_rows, 1, 1);
+    gtk_grid_attach (GTK_GRID (dialog->metadata), new_value_label (g_strstrip (text)),
+                     1, dialog->metadata_rows++, 1, 1);
+    g_free (markup);
+    g_free (text);
+}
+
+static void
+set_value (GtkWidget *label, char *text)
+{
+    gtk_label_set_text (GTK_LABEL (label), text ? text : _("None"));
+    g_free (text);
+}
+
+void
+vnr_properties_dialog_update (VnrPropertiesDialog *dialog, VnrImage *image)
+{
+    GFile *file = image ? g_file_new_for_path (image->path) : NULL;
+    GFileInfo *info = NULL;
+    GdkTexture *texture = NULL;
+    GDateTime *modified = NULL;
+
+    if (file)
     {
-        gtk_widget_hide(widget);
-        return TRUE;
+        info = g_file_query_info (file, G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE ","
+                                        G_FILE_ATTRIBUTE_STANDARD_SIZE ","
+                                        G_FILE_ATTRIBUTE_TIME_MODIFIED,
+                                  G_FILE_QUERY_INFO_NONE, NULL, NULL);
+        texture = vnr_image_get_texture (image);
+    }
+    if (info)
+        modified = g_file_info_get_modification_date_time (info);
+    if (modified)
+    {
+        GDateTime *local = g_date_time_to_local (modified);
+
+        g_date_time_unref (modified);
+        modified = local;
+    }
+
+    set_value (dialog->location, file ? g_filename_display_name (image->path) : NULL);
+    set_value (dialog->values[NAME], file ? g_filename_display_basename (image->path) : NULL);
+    set_value (dialog->values[TYPE], info
+               ? g_content_type_get_description (g_file_info_get_content_type (info)) : NULL);
+    set_value (dialog->values[SIZE], info ? g_format_size (g_file_info_get_size (info)) : NULL);
+    set_value (dialog->values[MODIFIED], modified ? g_date_time_format (modified, "%c") : NULL);
+
+    if (texture)
+    {
+        set_value (dialog->values[WIDTH],
+                   g_strdup_printf ("%i px", gdk_texture_get_width (texture)));
+        set_value (dialog->values[HEIGHT],
+                   g_strdup_printf ("%i px", gdk_texture_get_height (texture)));
+    }
+    else if (image && image->anim)
+    {
+        set_value (dialog->values[WIDTH],
+                   g_strdup_printf ("%i px", gdk_pixbuf_animation_get_width (image->anim)));
+        set_value (dialog->values[HEIGHT],
+                   g_strdup_printf ("%i px", gdk_pixbuf_animation_get_height (image->anim)));
     }
     else
-        return FALSE;
+    {
+        set_value (dialog->values[WIDTH], NULL);
+        set_value (dialog->values[HEIGHT], NULL);
+    }
+
+    while (dialog->metadata_rows > 0)
+        gtk_grid_remove_row (GTK_GRID (dialog->metadata), --dialog->metadata_rows);
+    if (info)
+        uni_read_exiv2_map (image->path, add_metadata_cb, dialog);
+
+    g_clear_pointer (&modified, g_date_time_unref);
+    g_clear_object (&info);
+    g_clear_object (&file);
 }
 
 static void
-get_file_info(gchar *filename, goffset *size, const gchar **type)
+vnr_properties_dialog_class_init (VnrPropertiesDialogClass *klass)
 {
-    GFile *file;
-    GFileInfo *fileinfo;
-
-    file = g_file_new_for_path(filename);
-    fileinfo = g_file_query_info (file, G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE","
-                                  G_FILE_ATTRIBUTE_STANDARD_SIZE,
-                                  0, NULL, NULL);
-
-    if (fileinfo == NULL)
-    {
-        return;
-    }
-
-    *size = g_file_info_get_size(fileinfo);
-    *type = g_strdup(g_file_info_get_content_type(fileinfo));
-
-    g_object_unref(file);
-    g_object_unref(fileinfo);
 }
 
 static void
-set_new_pixbuf(VnrPropertiesDialog *dialog, GdkPixbuf* original)
+vnr_properties_dialog_init (VnrPropertiesDialog *dialog)
 {
-    if(dialog->thumbnail != NULL)
-    {
-        g_object_unref(dialog->thumbnail);
-        dialog->thumbnail = NULL;
-    }
-
-    if(original == NULL)
-    {
-        gtk_image_set_from_stock(GTK_IMAGE(dialog->image), GTK_STOCK_MISSING_IMAGE, GTK_ICON_SIZE_DIALOG);
-        return;
-    }
-
-    int width, height;
-
-    width = gdk_pixbuf_get_width (original);
-    height = gdk_pixbuf_get_height (original);
-
-    vnr_tools_fit_to_size(&height, &width, 100,100);
-
-    dialog->thumbnail = gdk_pixbuf_scale_simple (original, width, height,
-                                                 GDK_INTERP_NEAREST);
 }
 
-static void
-vnr_properties_dialog_class_init (VnrPropertiesDialogClass * klass) {}
+static GtkWidget *
+add_button (GtkWidget *box, const char *icon, const char *label, const char *action)
+{
+    GtkWidget *button = gtk_button_new ();
+    GtkWidget *content = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+
+    gtk_box_append (GTK_BOX (content), gtk_image_new_from_icon_name (icon));
+    gtk_box_append (GTK_BOX (content), gtk_label_new_with_mnemonic (label));
+    gtk_button_set_child (GTK_BUTTON (button), content);
+    gtk_actionable_set_action_name (GTK_ACTIONABLE (button), action);
+    gtk_box_append (GTK_BOX (box), button);
+    return button;
+}
 
 GtkWidget *
-vnr_properties_dialog_new (VnrWindow *vnr_win, GtkAction *next_action, GtkAction *prev_action)
+vnr_properties_dialog_new (GtkWindow *parent, UniImageView *view)
 {
-    VnrPropertiesDialog *dialog;
+    const char *names[N_ROWS] = {
+        _("<b>Name:</b>"), _("<b>Type:</b>"), _("<b>Size:</b>"),
+        _("<b>Width:</b>"), _("<b>Height:</b>"), _("<b>Modified:</b>"),
+    };
+    VnrPropertiesDialog *dialog = g_object_new (VNR_TYPE_PROPERTIES_DIALOG,
+                                                "title", _("Image Properties"),
+                                                "transient-for", parent,
+                                                "destroy-with-parent", TRUE,
+                                                "hide-on-close", TRUE,
+                                                NULL);
+    GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 12);
+    GtkWidget *columns = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 16);
+    GtkWidget *grid = gtk_grid_new ();
+    GtkWidget *scroll = gtk_scrolled_window_new ();
+    GtkWidget *buttons = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget *thumbnail = uni_nav_new (view, 100, FALSE);
+    GtkWidget *close;
 
-    dialog = g_object_new (VNR_TYPE_PROPERTIES_DIALOG, NULL);
+    /* The buttons use the actions of the main window */
+    gtk_widget_insert_action_group (GTK_WIDGET (dialog), "win", G_ACTION_GROUP (parent));
+    vnr_close_on_escape (GTK_WIDGET (dialog));
 
-    dialog->thumbnail = NULL;
-    dialog->vnr_win = vnr_win;
+    gtk_widget_add_css_class (box, "dialog-content");
+    gtk_window_set_child (GTK_WINDOW (dialog), box);
 
-    gtk_activatable_set_related_action (GTK_ACTIVATABLE(dialog->next_button), next_action);
-    gtk_activatable_set_related_action (GTK_ACTIVATABLE(dialog->prev_button), prev_action);
+    gtk_box_append (GTK_BOX (box), new_name_label (_("<b>Location:</b>")));
+    dialog->location = new_value_label (NULL);
+    gtk_box_append (GTK_BOX (box), dialog->location);
 
-    gtk_button_set_label (GTK_BUTTON(dialog->next_button), _("_Next"));
-    gtk_button_set_label (GTK_BUTTON(dialog->prev_button), _("_Previous"));
-    gtk_widget_grab_focus (dialog->close_button);
-
-    return (GtkWidget *) dialog;
-}
-
-
-static void
-vnr_properties_dialog_init (VnrPropertiesDialog * dialog)
-{
-    GtkWidget *content_area = gtk_dialog_get_content_area(GTK_DIALOG(dialog));
-    GtkWidget *action_area = gtk_dialog_get_action_area(GTK_DIALOG(dialog));
-    GtkWidget *temp_box;
-    GtkWidget *temp_label;
-
-    gtk_window_set_title(GTK_WINDOW(dialog), _("Image Properties"));
-
-    /* VBox containing the Location labels */
-    temp_box = gtk_vbox_new(FALSE,0);
-    gtk_container_set_border_width (GTK_CONTAINER(temp_box), 10);
-    gtk_box_pack_start (GTK_BOX(content_area), temp_box, FALSE,FALSE,0);
-
-    temp_label = gtk_label_new(NULL);
-    gtk_label_set_markup(GTK_LABEL(temp_label), _("<b>Location:</b>"));
-    gtk_misc_set_alignment (GTK_MISC(temp_label), 0, 0);
-    gtk_box_pack_start (GTK_BOX (temp_box), temp_label, FALSE,FALSE,0);
-
-    dialog->location_label = gtk_label_new(NULL);
-    gtk_misc_set_alignment (GTK_MISC(dialog->location_label), 0, 0);
-    gtk_label_set_selectable (GTK_LABEL(dialog->location_label), TRUE);
-    gtk_label_set_ellipsize (GTK_LABEL(dialog->location_label), PANGO_ELLIPSIZE_END);
-    gtk_box_pack_start (GTK_BOX (temp_box), dialog->location_label, FALSE,FALSE,0);
-
-    /* VBox containing the image and meta data */
-    dialog->layout = gtk_vbox_new(FALSE,10);
-    gtk_container_set_border_width (GTK_CONTAINER(dialog->layout), 10);
-    gtk_box_pack_start ( GTK_BOX (content_area) , dialog->layout, FALSE,FALSE,0);
-
-    /* HBox containing the image and the two columns with labels */
-    dialog->image_layout = gtk_hbox_new(FALSE,10);
-    gtk_container_set_border_width (GTK_CONTAINER(dialog->image_layout), 10);
-    gtk_box_pack_start ( GTK_BOX (dialog->layout) , dialog->image_layout, FALSE,FALSE,0);
-
-    /* The frame around the image */
-    temp_box = gtk_frame_new(NULL);
-    gtk_widget_set_size_request (temp_box, 105, 105);
-    gtk_box_pack_start (GTK_BOX (dialog->image_layout), temp_box, FALSE,FALSE,0);
-
-    dialog->image = gtk_image_new_from_stock(GTK_STOCK_MISSING_IMAGE, GTK_ICON_SIZE_DIALOG);
-    gtk_container_add (GTK_CONTAINER (temp_box), dialog->image);
-
-
-    /* Buttons */
-    dialog->prev_button = gtk_button_new();
-    gtk_button_set_image (GTK_BUTTON(dialog->prev_button),
-                          gtk_image_new_from_stock(GTK_STOCK_GO_BACK, GTK_ICON_SIZE_BUTTON));
-    gtk_container_add (GTK_CONTAINER (action_area), dialog->prev_button);
-
-    dialog->next_button = gtk_button_new();
-    gtk_button_set_image (GTK_BUTTON(dialog->next_button),
-                          gtk_image_new_from_stock(GTK_STOCK_GO_FORWARD, GTK_ICON_SIZE_BUTTON));
-    gtk_container_add (GTK_CONTAINER (action_area), dialog->next_button);
-
-    dialog->close_button = gtk_button_new_from_stock(GTK_STOCK_CLOSE);
-    gtk_container_add (GTK_CONTAINER (action_area), dialog->close_button);
-
-
-    /* Image Data Labels */
-    temp_box = gtk_vbox_new(FALSE,0);
-    gtk_box_pack_start (GTK_BOX (dialog->image_layout), temp_box, FALSE,FALSE,0);
-
-    temp_label = gtk_label_new(NULL);
-    gtk_label_set_markup(GTK_LABEL(temp_label), _("<b>Name:</b>"));
-    gtk_misc_set_alignment (GTK_MISC(temp_label), 0, 0);
-    gtk_box_pack_start (GTK_BOX (temp_box), temp_label, FALSE,FALSE,0);
-    temp_label = gtk_label_new(NULL);
-    gtk_label_set_markup(GTK_LABEL(temp_label), _("<b>Type:</b>"));
-    gtk_misc_set_alignment (GTK_MISC(temp_label), 0, 0);
-    gtk_box_pack_start (GTK_BOX (temp_box), temp_label, FALSE,FALSE,0);
-    temp_label = gtk_label_new(NULL);
-    gtk_label_set_markup(GTK_LABEL(temp_label), _("<b>Size:</b>"));
-    gtk_misc_set_alignment (GTK_MISC(temp_label), 0, 0);
-    gtk_box_pack_start (GTK_BOX (temp_box), temp_label, FALSE,FALSE,0);
-    temp_label = gtk_label_new(NULL);
-    gtk_label_set_markup(GTK_LABEL(temp_label), _("<b>Width:</b>"));
-    gtk_misc_set_alignment (GTK_MISC(temp_label), 0, 0);
-    gtk_box_pack_start (GTK_BOX (temp_box), temp_label, FALSE,FALSE,0);
-    temp_label = gtk_label_new(NULL);
-    gtk_label_set_markup(GTK_LABEL(temp_label), _("<b>Height:</b>"));
-    gtk_misc_set_alignment (GTK_MISC(temp_label), 0, 0);
-    gtk_box_pack_start (GTK_BOX (temp_box), temp_label, FALSE,FALSE,0);
-    temp_label = gtk_label_new(NULL);
-    gtk_label_set_markup(GTK_LABEL(temp_label), _("<b>Modified:</b>"));
-    gtk_misc_set_alignment (GTK_MISC(temp_label), 0, 0);
-    gtk_box_pack_start (GTK_BOX (temp_box), temp_label, FALSE,FALSE,0);
-
-
-    temp_box = gtk_vbox_new(FALSE,0);
-    gtk_box_pack_start (GTK_BOX (dialog->image_layout), temp_box, FALSE,FALSE,0);
-
-    dialog->name_label = gtk_label_new(NULL);
-    gtk_label_set_selectable (GTK_LABEL(dialog->name_label), TRUE);
-    gtk_misc_set_alignment (GTK_MISC(dialog->name_label), 0, 0);
-    gtk_box_pack_start (GTK_BOX (temp_box), dialog->name_label, FALSE,FALSE,0);
-    dialog->type_label = gtk_label_new(NULL);
-    gtk_label_set_selectable (GTK_LABEL(dialog->type_label), TRUE);
-    gtk_misc_set_alignment (GTK_MISC(dialog->type_label), 0, 0);
-    gtk_box_pack_start (GTK_BOX (temp_box), dialog->type_label, FALSE,FALSE,0);
-    dialog->size_label = gtk_label_new(NULL);
-    gtk_label_set_selectable (GTK_LABEL(dialog->size_label), TRUE);
-    gtk_misc_set_alignment (GTK_MISC(dialog->size_label), 0, 0);
-    gtk_box_pack_start (GTK_BOX (temp_box), dialog->size_label, FALSE,FALSE,0);
-    dialog->width_label = gtk_label_new(NULL);
-    gtk_label_set_selectable (GTK_LABEL(dialog->width_label), TRUE);
-    gtk_misc_set_alignment (GTK_MISC(dialog->width_label), 0, 0);
-    gtk_box_pack_start (GTK_BOX (temp_box), dialog->width_label, FALSE,FALSE,0);
-    dialog->height_label = gtk_label_new(NULL);
-    gtk_label_set_selectable (GTK_LABEL(dialog->height_label), TRUE);
-    gtk_misc_set_alignment (GTK_MISC(dialog->height_label), 0, 0);
-    gtk_box_pack_start (GTK_BOX (temp_box), dialog->height_label, FALSE,FALSE,0);
-    dialog->modified_label = gtk_label_new(NULL);
-    gtk_label_set_selectable (GTK_LABEL(dialog->modified_label), TRUE);
-    gtk_misc_set_alignment (GTK_MISC(dialog->modified_label), 0, 0);
-    gtk_box_pack_start (GTK_BOX (temp_box), dialog->modified_label, FALSE,FALSE,0);
-
-    /* Metadata Labels */
-
-    temp_box = gtk_hbox_new(FALSE,10);
-    gtk_box_pack_start (GTK_BOX (dialog->layout), temp_box, FALSE,FALSE,0);
-
-    dialog->meta_names_box = gtk_vbox_new(FALSE,0);
-    gtk_box_pack_start (GTK_BOX (temp_box), dialog->meta_names_box, FALSE,FALSE,0);
-
-    dialog->meta_values_box = gtk_vbox_new(FALSE,0);
-    gtk_box_pack_start (GTK_BOX (temp_box), dialog->meta_values_box, FALSE,FALSE,0);
-
-    /* Events and rest */
-
-    g_signal_connect(G_OBJECT(dialog), "delete-event",
-                     G_CALLBACK(gtk_widget_hide_on_delete), NULL);
-    g_signal_connect_swapped(G_OBJECT(dialog->close_button), "clicked",
-                             G_CALLBACK(gtk_widget_hide_on_delete), dialog);
-
-    g_signal_connect(G_OBJECT(dialog), "key-press-event", G_CALLBACK(key_press_cb), NULL);
-
-    gtk_widget_show_all(content_area);
-    gtk_widget_show_all(action_area);
-}
-
-void
-vnr_properties_dialog_update(VnrPropertiesDialog *dialog)
-{
-    const gchar *filetype = NULL;
-    goffset filesize = 0;
-    gchar *filetype_desc = NULL;
-    gchar *filesize_str = NULL;
-
-    get_file_info ((gchar*)VNR_FILE(dialog->vnr_win->file_list->data)->path,
-                   &filesize, &filetype);
-
-    if(filetype == NULL && filesize == 0)
+    gtk_box_append (GTK_BOX (box), columns);
+    gtk_widget_set_valign (thumbnail, GTK_ALIGN_START);
+    gtk_box_append (GTK_BOX (columns), thumbnail);
+    gtk_grid_set_column_spacing (GTK_GRID (grid), 12);
+    gtk_grid_set_row_spacing (GTK_GRID (grid), 2);
+    gtk_box_append (GTK_BOX (columns), grid);
+    for (int i = 0; i < N_ROWS; i++)
     {
-        vnr_properties_dialog_clear(dialog);
-        return;
+        dialog->values[i] = new_value_label (NULL);
+        gtk_grid_attach (GTK_GRID (grid), new_name_label (names[i]), 0, i, 1, 1);
+        gtk_grid_attach (GTK_GRID (grid), dialog->values[i], 1, i, 1, 1);
     }
 
-    vnr_properties_dialog_update_image(dialog);
-    vnr_properties_dialog_update_metadata(dialog);
+    dialog->metadata = gtk_grid_new ();
+    gtk_grid_set_column_spacing (GTK_GRID (dialog->metadata), 12);
+    gtk_grid_set_row_spacing (GTK_GRID (dialog->metadata), 2);
+    gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (scroll), dialog->metadata);
+    gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (scroll),
+                                    GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_propagate_natural_height (GTK_SCROLLED_WINDOW (scroll), TRUE);
+    gtk_scrolled_window_set_max_content_height (GTK_SCROLLED_WINDOW (scroll), 300);
+    gtk_widget_set_vexpand (scroll, TRUE);
+    gtk_box_append (GTK_BOX (box), scroll);
 
-    filesize_str = g_format_size (filesize);
+    gtk_widget_set_halign (buttons, GTK_ALIGN_END);
+    gtk_box_append (GTK_BOX (box), buttons);
+    add_button (buttons, "go-previous-symbolic", _("_Previous"), "win.previous");
+    add_button (buttons, "go-next-symbolic", _("_Next"), "win.next");
+    close = gtk_button_new_with_mnemonic (_("_Close"));
+    g_signal_connect_swapped (close, "clicked", G_CALLBACK (gtk_window_close), dialog);
+    gtk_box_append (GTK_BOX (buttons), close);
+    gtk_window_set_focus (GTK_WINDOW (dialog), close);
 
-    filetype_desc = g_content_type_get_description (filetype);
-
-    gtk_label_set_text(GTK_LABEL(dialog->name_label),
-                       (gchar*)VNR_FILE(dialog->vnr_win->file_list->data)->display_name);
-
-    gtk_label_set_text(GTK_LABEL(dialog->location_label),
-                       (gchar*)VNR_FILE(dialog->vnr_win->file_list->data)->path);
-
-    gtk_label_set_text(GTK_LABEL(dialog->type_label), filetype_desc);
-    gtk_label_set_text(GTK_LABEL(dialog->size_label), filesize_str);
-
-    g_free(filesize_str);
-    g_free((gchar*)filetype);
-    g_free(filetype_desc);
-}
-
-static void
-vnr_properties_dialog_clear_metadata(VnrPropertiesDialog *dialog)
-{
-    GList *children;
-    GList *iter;
-
-    children = gtk_container_get_children(GTK_CONTAINER(dialog->meta_values_box));
-    for(iter = children; iter != NULL; iter = g_list_next(iter)) {
-        gtk_widget_destroy(GTK_WIDGET(iter->data));
-    }
-    g_list_free(children);
-
-    children = gtk_container_get_children(GTK_CONTAINER(dialog->meta_names_box));
-    for(iter = children; iter != NULL; iter = g_list_next(iter)) {
-        gtk_widget_destroy(GTK_WIDGET(iter->data));
-    }
-    g_list_free(children);
-}
-
-static void
-vnr_cb_add_metadata(const char *label, const char *value, void *user_data) {
-    VnrPropertiesDialog *dialog = VNR_PROPERTIES_DIALOG(user_data);
-    GtkWidget *temp_label;
-    gchar *formatted_label;
-
-    // value
-    temp_label = gtk_label_new(NULL);
-    gtk_label_set_text(GTK_LABEL(temp_label), value);
-    gtk_label_set_selectable (GTK_LABEL(temp_label), TRUE);
-    gtk_misc_set_alignment (GTK_MISC(temp_label), 0, 0);
-    gtk_box_pack_start (GTK_BOX(dialog->meta_values_box), temp_label, FALSE,FALSE,0);
-
-    gtk_widget_show(temp_label);
-
-    // label
-    formatted_label = g_strdup_printf("<b>%s:</b>", label);
-
-    temp_label = gtk_label_new(NULL);
-    gtk_label_set_markup(GTK_LABEL(temp_label), formatted_label);
-    gtk_misc_set_alignment (GTK_MISC(temp_label), 0, 0);
-    gtk_box_pack_start (GTK_BOX(dialog->meta_names_box), temp_label, FALSE,FALSE,0);
-
-    g_free(formatted_label);
-    gtk_widget_show(temp_label);
-}
-
-static void
-vnr_properties_dialog_update_metadata(VnrPropertiesDialog *dialog)
-{
-    vnr_properties_dialog_clear_metadata(dialog);
-
-    uni_read_exiv2_map(
-        VNR_FILE(dialog->vnr_win->file_list->data)->path,
-        vnr_cb_add_metadata,
-        (void*)dialog);
-}
-
-void
-vnr_properties_dialog_update_image(VnrPropertiesDialog *dialog)
-{
-    gchar *width_str, *height_str;
-    int date_modified_buf_size = 80;
-    gchar date_modified[date_modified_buf_size];
-
-    strftime(date_modified,
-             date_modified_buf_size * sizeof(gchar),
-             "%Ec",
-             localtime(&VNR_FILE(dialog->vnr_win->file_list->data)->mtime));
-    gtk_label_set_text(GTK_LABEL(dialog->modified_label), date_modified);
-
-    set_new_pixbuf(dialog, uni_image_view_get_pixbuf(UNI_IMAGE_VIEW(dialog->vnr_win->view)));
-    gtk_image_set_from_pixbuf (GTK_IMAGE(dialog->image), dialog->thumbnail);
-
-    width_str = g_strdup_printf("%i px", dialog->vnr_win->current_image_width);
-    height_str = g_strdup_printf("%i px", dialog->vnr_win->current_image_height);
-
-    gtk_label_set_text(GTK_LABEL(dialog->width_label), width_str);
-    gtk_label_set_text(GTK_LABEL(dialog->height_label), height_str);
-
-    g_free(width_str);
-    g_free(height_str);
-}
-
-void
-vnr_properties_dialog_clear(VnrPropertiesDialog *dialog)
-{
-    set_new_pixbuf(dialog, NULL);
-    vnr_properties_dialog_clear_metadata(dialog);
-
-    gtk_label_set_text(GTK_LABEL(dialog->location_label), _("None"));
-    gtk_label_set_text(GTK_LABEL(dialog->name_label), _("None"));
-    gtk_label_set_text(GTK_LABEL(dialog->type_label), _("None"));
-    gtk_label_set_text(GTK_LABEL(dialog->size_label), _("None"));
-    gtk_label_set_text(GTK_LABEL(dialog->width_label), _("None"));
-    gtk_label_set_text(GTK_LABEL(dialog->height_label), _("None"));
-    gtk_label_set_text(GTK_LABEL(dialog->modified_label), _("None"));
-}
-
-void
-vnr_properties_dialog_show (VnrPropertiesDialog *dialog)
-{
-    vnr_properties_dialog_update(dialog);
-    gtk_window_present(GTK_WINDOW(dialog));
+    return GTK_WIDGET (dialog);
 }

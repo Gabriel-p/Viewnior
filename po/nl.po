@@ -34,10 +34,6 @@ msgstr "Viewnior Voorkeuren"
 msgid "Open new image in: "
 msgstr "Open nieuwe afbeelding in: "
 
-#: ../data/vnr-preferences-dialog.ui.h:3
-msgid "Desktop: "
-msgstr ""
-
 #: ../data/vnr-preferences-dialog.ui.h:4
 msgid "Smooth images when zoomed"
 msgstr "Smooth afbeeldingen bij zoomen"
@@ -385,15 +381,6 @@ msgstr ""
 #: ../src/vnr-window.c:1753
 msgid "Properties"
 msgstr ""
-
-#: ../src/vnr-window.c:1758
-msgid "Set as _Wallpaper"
-msgstr "Als _achtergrond instellen"
-
-#: ../src/vnr-window.c:1759
-msgid "Set the selected image as the desktop background"
-msgstr ""
-"De geselecteerde afbeelding als achtergrond van het bureaublad instellen"
 
 #: ../src/vnr-window.c:1764
 msgid "Open _With"

@@ -34,10 +34,6 @@ msgstr "Προτιμήσεις Viewnior"
 msgid "Open new image in: "
 msgstr "Άνοιγμα νέας εικόνας σε: "
 
-#: ../data/vnr-preferences-dialog.ui.h:3
-msgid "Desktop: "
-msgstr "Επιφάνεια εργασίας: "
-
 #: ../data/vnr-preferences-dialog.ui.h:4
 msgid "Smooth images when zoomed"
 msgstr "Εξομάλυνση μεγενθυμένων εικόνων"
@@ -391,14 +387,6 @@ msgstr "_Ιδιότητες"
 #: ../src/vnr-window.c:1753
 msgid "Properties"
 msgstr "Ιδιότητες"
-
-#: ../src/vnr-window.c:1758
-msgid "Set as _Wallpaper"
-msgstr "Τοποθέτηση ως _Παρασκήνιο Επιφάνειας Εργασίας"
-
-#: ../src/vnr-window.c:1759
-msgid "Set the selected image as the desktop background"
-msgstr "Τοποθέτηση της επιλεγμένης εικόνας ως Παρασκήνιο Επιφάνειας Εργασίας"
 
 #: ../src/vnr-window.c:1764
 msgid "Open _With"

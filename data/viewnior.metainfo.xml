@@ -1,8 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<component type="desktop">
-  <id>viewnior.desktop</id>
+<component type="desktop-application">
+  <id>com.siyanpanayotov.Viewnior</id>
+  <launchable type="desktop-id">com.siyanpanayotov.Viewnior.desktop</launchable>
+  <provides>
+    <id>viewnior.desktop</id>
+    <binary>viewnior</binary>
+  </provides>
   <metadata_license>CC0-1.0</metadata_license>
-​  <project_license>GPL-3.0+</project_license>
+  <project_license>GPL-3.0-or-later</project_license>
   <name>Viewnior</name>
   <summary>Simple image viewer and editor</summary>
   <description>
@@ -13,14 +18,14 @@
       the ability to rotate, flip and crop images, support for animations (GIF),
       support for reading image metadata, and the ability to configure mouse actions.
     </p>
+    <p>This is an unofficial GTK 4 port of the original by Siyan Panayotov.</p>
   </description>
-  <url type="homepage">https://siyanpanayotov.com/project/viewnior</url>
-  <url type="bugtracker">https://github.com/hellosiyan/Viewnior/issues</url>
+  <url type="homepage">https://github.com/Gabriel-p/Viewnior</url>
+  <url type="bugtracker">https://github.com/Gabriel-p/Viewnior/issues</url>
   <url type="translate">https://translations.launchpad.net/viewnior</url>
   <screenshots>
     <screenshot type="default"><image>https://siyanpanayotov.com/images/vnr_normal_mode_2.png</image></screenshot>
     <screenshot><image>https://siyanpanayotov.com/images/vnr_pref_window.png</image></screenshot>
     <screenshot><image>https://siyanpanayotov.com/images/vnr_navigation_window.png</image></screenshot>
   </screenshots>
-  <updatecontact>contact_AT_siyanpanayotov.com</updatecontact>
 </component>

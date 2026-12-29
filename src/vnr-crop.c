@@ -17,466 +17,268 @@
  * along with Viewnior.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <config.h>
+#include <glib/gi18n.h>
+#include <math.h>
+
 #include "vnr-crop.h"
-#include "vnr-tools.h"
-#include "uni-utils.h"
-#include "uni-image-view.h"
-
-#define CROP_UI_PATH PACKAGE_DATA_DIR"/viewnior/vnr-crop-dialog.ui"
-
-G_DEFINE_TYPE (VnrCrop, vnr_crop, G_TYPE_OBJECT);
-
-static void spin_x_cb       (GtkSpinButton *spinbutton, VnrCrop *crop);
-static void spin_width_cb   (GtkSpinButton *spinbutton, VnrCrop *crop);
-static void spin_y_cb       (GtkSpinButton *spinbutton, VnrCrop *crop);
-static void spin_height_cb  (GtkSpinButton *spinbutton, VnrCrop *crop);
-
-static gboolean drawable_expose_cb (GtkWidget *widget,
-                                    GdkEventExpose *event, VnrCrop *crop);
-static gboolean drawable_button_press_cb (GtkWidget *widget,
-                                          GdkEventButton *event, VnrCrop *crop);
-static gboolean drawable_button_release_cb (GtkWidget *widget,
-                                            GdkEventButton *event, VnrCrop *crop);
-static gboolean drawable_motion_cb (GtkWidget *widget,
-                                    GdkEventMotion *event, VnrCrop *crop);
+#include "vnr-window.h"
+#include "uni-texture.h"
 
 /*************************************************************/
-/***** Private actions ***************************************/
+/***** The image with the selection **************************/
 /*************************************************************/
-static void
-vnr_crop_draw_rectangle(VnrCrop *crop)
-{
-    if(crop->do_redraw)
-        gdk_draw_rectangle (gtk_widget_get_window(crop->image), crop->gc, FALSE,
-                            crop->sub_x, crop->sub_y,
-                            crop->sub_width, crop->sub_height);
-}
 
-static inline void
-vnr_crop_clear_rectangle(VnrCrop *crop)
-{
-    vnr_crop_draw_rectangle (crop);
-}
+#define VNR_TYPE_CROP_AREA (vnr_crop_area_get_type ())
+G_DECLARE_FINAL_TYPE (VnrCropArea, vnr_crop_area, VNR, CROP_AREA, GtkWidget)
 
-static void
-vnr_crop_check_sub_y(VnrCrop *crop)
-{
-    if(gtk_spin_button_get_value(crop->spin_height)
-        + gtk_spin_button_get_value(crop->spin_y)
-        == crop->vnr_win->current_image_height)
-    {
-        crop->sub_y = (int)crop->height - (int)crop->sub_height;
-    }
-}
+struct _VnrCropArea {
+    GtkWidget parent;
+
+    GdkTexture *texture;
+    int image_width;
+    int image_height;
+    int width;                  /* size on the screen */
+    int height;
+    GdkRectangle selection;     /* in image pixels */
+    double start_x;
+    double start_y;
+
+    GtkSpinButton *spin_x, *spin_y, *spin_width, *spin_height;
+    gboolean updating;
+    VnrCropFunc callback;
+    gpointer data;
+};
+
+G_DEFINE_FINAL_TYPE (VnrCropArea, vnr_crop_area, GTK_TYPE_WIDGET)
 
 static void
-vnr_crop_check_sub_x(VnrCrop *crop)
+vnr_crop_area_measure (GtkWidget *widget, GtkOrientation orientation, int for_size,
+                       int *minimum, int *natural, int *minimum_baseline,
+                       int *natural_baseline)
 {
-    if(gtk_spin_button_get_value(crop->spin_width)
-        + gtk_spin_button_get_value(crop->spin_x)
-        == crop->vnr_win->current_image_width)
-    {
-        crop->sub_x = (int)crop->width - (int)crop->sub_width;
-    }
+    VnrCropArea *area = VNR_CROP_AREA (widget);
+
+    *minimum = *natural = orientation == GTK_ORIENTATION_HORIZONTAL ? area->width
+                                                                    : area->height;
 }
 
 static void
-vnr_crop_update_spin_button_values (VnrCrop *crop)
+vnr_crop_area_snapshot (GtkWidget *widget, GtkSnapshot *snapshot)
 {
-    gtk_spin_button_set_value (crop->spin_height, crop->sub_height / crop->zoom);
-    gtk_spin_button_set_value (crop->spin_width, crop->sub_width / crop->zoom);
+    VnrCropArea *area = VNR_CROP_AREA (widget);
+    const GdkRGBA shade = { 0, 0, 0, 0.55 }, black = { 0, 0, 0, 1 }, white = { 1, 1, 1, 1 };
+    float w = area->width, h = area->height;
+    float x1 = area->selection.x * w / area->image_width;
+    float y1 = area->selection.y * h / area->image_height;
+    float x2 = (area->selection.x + area->selection.width) * w / area->image_width;
+    float y2 = (area->selection.y + area->selection.height) * h / area->image_height;
+    GskRoundedRect frame;
 
-    gtk_spin_button_set_value (crop->spin_x, crop->sub_x / crop->zoom);
-    gtk_spin_button_set_value (crop->spin_y, crop->sub_y / crop->zoom);
+    uni_texture_snapshot (area->texture, widget, snapshot,
+                          &GRAPHENE_RECT_INIT (0, 0, w, h), TRUE);
+
+    gtk_snapshot_append_color (snapshot, &shade, &GRAPHENE_RECT_INIT (0, 0, w, y1));
+    gtk_snapshot_append_color (snapshot, &shade, &GRAPHENE_RECT_INIT (0, y2, w, h - y2));
+    gtk_snapshot_append_color (snapshot, &shade, &GRAPHENE_RECT_INIT (0, y1, x1, y2 - y1));
+    gtk_snapshot_append_color (snapshot, &shade, &GRAPHENE_RECT_INIT (x2, y1, w - x2, y2 - y1));
+
+    gsk_rounded_rect_init_from_rect (&frame, &GRAPHENE_RECT_INIT (x1, y1, x2 - x1, y2 - y1), 0);
+    gtk_snapshot_append_border (snapshot, &frame, (float[4]) { 1, 1, 1, 1 },
+                                (GdkRGBA[4]) { white, white, white, white });
+    gsk_rounded_rect_init_from_rect (&frame, &GRAPHENE_RECT_INIT (x1 - 1, y1 - 1,
+                                                                  x2 - x1 + 2, y2 - y1 + 2), 0);
+    gtk_snapshot_append_border (snapshot, &frame, (float[4]) { 1, 1, 1, 1 },
+                                (GdkRGBA[4]) { black, black, black, black });
 }
 
-static GtkWidget *
-vnr_crop_build_dialog (VnrCrop *crop)
-{
-    GtkBuilder *builder;
-    GtkWidget *window;
-    GdkPixbuf *original;
-    GdkPixbuf *preview;
-    GError *error = NULL;
-
-    builder = gtk_builder_new ();
-    gtk_builder_add_from_file (builder, CROP_UI_PATH, &error);
-
-    if (error != NULL)
-    {
-        g_warning ("%s\n", error->message);
-        g_object_unref(builder);
-        return NULL;
-    }
-
-    window = GTK_WIDGET (gtk_builder_get_object (builder, "crop-dialog"));
-    gtk_window_set_transient_for(GTK_WINDOW(window), GTK_WINDOW(crop->vnr_win));
-
-    original = uni_image_view_get_pixbuf(UNI_IMAGE_VIEW(crop->vnr_win->view));
-
-    gdouble width, height;
-    gint max_width, max_height;
-
-    width = crop->vnr_win->current_image_width;
-    height = crop->vnr_win->current_image_height;
-
-    {
-        GdkScreen *screen;
-        GdkRectangle monitor;
-        screen = gtk_window_get_screen (GTK_WINDOW (crop->vnr_win));
-        gdk_screen_get_monitor_geometry (screen,
-                                        gdk_screen_get_monitor_at_window (screen,
-                                        gtk_widget_get_window (GTK_WIDGET (crop->vnr_win))),
-                                        &monitor);
-
-        max_width = monitor.width * 0.9 - 100;
-        max_height = monitor.height * 0.9 - 200;
-    }
-
-    vnr_tools_fit_to_size_double(&width, &height, max_width, max_height);
-    crop->width = width;
-    crop->height = height;
-    crop->zoom = ( width/crop->vnr_win->current_image_width
-                   + height/crop->vnr_win->current_image_height )/2;
-
-    preview = gdk_pixbuf_new (gdk_pixbuf_get_colorspace (original),
-                             gdk_pixbuf_get_has_alpha (original),
-                             gdk_pixbuf_get_bits_per_sample (original),
-                             width, height);
-
-    uni_pixbuf_scale_blend(original, preview, 0, 0, width, height, 0, 0,
-                           crop->zoom, GDK_INTERP_BILINEAR, 0, 0);
-    crop->preview_pixbuf = preview;
-
-    crop->image = GTK_WIDGET (gtk_builder_get_object (builder, "main-image"));
-    gtk_widget_set_size_request(crop->image, width, height);
-
-    crop->spin_x = GTK_SPIN_BUTTON (gtk_builder_get_object (builder, "spin-x"));
-    gtk_spin_button_set_range (crop->spin_x, 0, crop->vnr_win->current_image_width - 1);
-    gtk_spin_button_set_increments (crop->spin_x, 1, 10);
-
-    crop->spin_y = GTK_SPIN_BUTTON (gtk_builder_get_object (builder, "spin-y"));
-    gtk_spin_button_set_range (crop->spin_y, 0, crop->vnr_win->current_image_height - 1);
-    gtk_spin_button_set_increments (crop->spin_y, 1, 10);
-
-    crop->spin_width = GTK_SPIN_BUTTON (gtk_builder_get_object (builder, "spin-width"));
-    gtk_spin_button_set_range (crop->spin_width, 1, crop->vnr_win->current_image_width);
-    gtk_spin_button_set_increments (crop->spin_width, 1, 10);
-    gtk_spin_button_set_value (crop->spin_width, crop->vnr_win->current_image_width);
-
-    crop->spin_height = GTK_SPIN_BUTTON (gtk_builder_get_object (builder, "spin-height"));
-    gtk_spin_button_set_range (crop->spin_height, 1, crop->vnr_win->current_image_height);
-    gtk_spin_button_set_increments (crop->spin_height, 1, 10);
-    gtk_spin_button_set_value (crop->spin_height, crop->vnr_win->current_image_height);
-
-    gtk_widget_set_events (crop->image, GDK_BUTTON_PRESS_MASK|GDK_BUTTON_RELEASE_MASK|GDK_BUTTON_MOTION_MASK);
-
-    g_signal_connect (crop->image, "expose-event",
-                      G_CALLBACK (drawable_expose_cb), crop);
-    g_signal_connect (crop->image, "button-press-event",
-                      G_CALLBACK (drawable_button_press_cb), crop);
-    g_signal_connect (crop->image, "button-release-event",
-                      G_CALLBACK (drawable_button_release_cb), crop);
-    g_signal_connect (crop->image, "motion-notify-event",
-                      G_CALLBACK (drawable_motion_cb), crop);
-
-    g_signal_connect (crop->spin_width, "value-changed",
-                      G_CALLBACK (spin_width_cb), crop);
-    g_signal_connect (crop->spin_x, "value-changed",
-                      G_CALLBACK (spin_x_cb), crop);
-    g_signal_connect (crop->spin_height, "value-changed",
-                      G_CALLBACK (spin_height_cb), crop);
-    g_signal_connect (crop->spin_y, "value-changed",
-                      G_CALLBACK (spin_y_cb), crop);
-
-    g_object_unref(builder);
-
-    return window;
-}
-
-/*************************************************************/
-/***** Private signal handlers *******************************/
-/*************************************************************/
+/* Puts the selection in the spin buttons, with limits that keep it in the image */
 static void
-spin_x_cb (GtkSpinButton *spinbutton, VnrCrop *crop)
+update_spin_buttons (VnrCropArea *area)
 {
-    if(crop->drawing_rectangle)
+    const GdkRectangle *s = &area->selection;
+
+    area->updating = TRUE;
+    gtk_spin_button_set_range (area->spin_width, 1, area->image_width - s->x);
+    gtk_spin_button_set_range (area->spin_height, 1, area->image_height - s->y);
+    gtk_spin_button_set_value (area->spin_x, s->x);
+    gtk_spin_button_set_value (area->spin_y, s->y);
+    gtk_spin_button_set_value (area->spin_width, s->width);
+    gtk_spin_button_set_value (area->spin_height, s->height);
+    area->updating = FALSE;
+}
+
+static void
+spin_changed_cb (GtkSpinButton *spin, VnrCropArea *area)
+{
+    GdkRectangle *s = &area->selection;
+
+    if (area->updating)
         return;
 
-    vnr_crop_clear_rectangle (crop);
-
-    gboolean old_do_redraw = crop->do_redraw;
-    crop->do_redraw = FALSE;
-    gtk_spin_button_set_range (crop->spin_width, 1,
-                               crop->vnr_win->current_image_width
-                                - gtk_spin_button_get_value(spinbutton));
-    crop->do_redraw = old_do_redraw;
-
-    crop->sub_x = gtk_spin_button_get_value (spinbutton) * crop->zoom;
-
-    vnr_crop_check_sub_x(crop);
-
-    vnr_crop_draw_rectangle (crop);
+    s->x = gtk_spin_button_get_value_as_int (area->spin_x);
+    s->y = gtk_spin_button_get_value_as_int (area->spin_y);
+    s->width = MIN (gtk_spin_button_get_value_as_int (area->spin_width),
+                    area->image_width - s->x);
+    s->height = MIN (gtk_spin_button_get_value_as_int (area->spin_height),
+                     area->image_height - s->y);
+    update_spin_buttons (area);
+    gtk_widget_queue_draw (GTK_WIDGET (area));
 }
 
 static void
-spin_width_cb (GtkSpinButton *spinbutton, VnrCrop *crop)
+select_range (double from, double to, int screen_size, int image_size, int *start, int *length)
 {
-    if(crop->drawing_rectangle)
-        return;
+    double low = CLAMP (MIN (from, to), 0, screen_size) * image_size / screen_size;
+    double high = CLAMP (MAX (from, to), 0, screen_size) * image_size / screen_size;
 
-    vnr_crop_clear_rectangle (crop);
-
-    crop->sub_width = gtk_spin_button_get_value (spinbutton) * crop->zoom;
-
-    if(crop->sub_width <1)
-        crop->sub_width = 1;
-
-    vnr_crop_draw_rectangle (crop);
+    *start = MIN (round (low), image_size - 1);
+    *length = MAX (round (high) - *start, 1);
 }
 
 static void
-spin_y_cb (GtkSpinButton *spinbutton, VnrCrop *crop)
+drag_begin_cb (GtkGestureDrag *gesture, double x, double y, VnrCropArea *area)
 {
-    if(crop->drawing_rectangle)
-        return;
-
-    vnr_crop_clear_rectangle (crop);
-
-    gboolean old_do_redraw = crop->do_redraw;
-    crop->do_redraw = FALSE;
-    gtk_spin_button_set_range (crop->spin_height, 1,
-                               crop->vnr_win->current_image_height
-                                - gtk_spin_button_get_value(spinbutton));
-    crop->do_redraw = old_do_redraw;
-
-    crop->sub_y = gtk_spin_button_get_value(spinbutton) * crop->zoom;
-
-    vnr_crop_check_sub_y(crop);
-
-    vnr_crop_draw_rectangle (crop);
+    area->start_x = x;
+    area->start_y = y;
 }
 
 static void
-spin_height_cb (GtkSpinButton *spinbutton, VnrCrop *crop)
+drag_update_cb (GtkGestureDrag *gesture, double dx, double dy, VnrCropArea *area)
 {
-    if(crop->drawing_rectangle)
-        return;
-
-    vnr_crop_clear_rectangle (crop);
-
-    crop->sub_height = gtk_spin_button_get_value(spinbutton) * crop->zoom;
-
-    if(crop->sub_height <1)
-        crop->sub_height = 1;
-
-    vnr_crop_draw_rectangle (crop);
+    select_range (area->start_x, area->start_x + dx, area->width, area->image_width,
+                  &area->selection.x, &area->selection.width);
+    select_range (area->start_y, area->start_y + dy, area->height, area->image_height,
+                  &area->selection.y, &area->selection.height);
+    update_spin_buttons (area);
+    gtk_widget_queue_draw (GTK_WIDGET (area));
 }
 
-static gboolean
-drawable_expose_cb (GtkWidget *widget, GdkEventExpose *event, VnrCrop *crop)
+static void
+vnr_crop_area_finalize (GObject *object)
 {
-    GdkWindow *window = gtk_widget_get_window(widget);
-    gdk_draw_pixbuf (window, NULL, crop->preview_pixbuf,
-                     0, 0, 0, 0, -1, -1, GDK_RGB_DITHER_NORMAL, 0, 0);
-
-    crop->gc = gdk_gc_new(window);
-    gdk_gc_set_function (crop->gc, GDK_INVERT);
-    gdk_gc_set_line_attributes (crop->gc,
-                                2,
-                                GDK_LINE_SOLID, GDK_CAP_BUTT, GDK_JOIN_MITER);
-
-    if(crop->sub_width == -1)
-    {
-        crop->sub_x = 0;
-        crop->sub_y = 0;
-        crop->sub_width = crop->width;
-        crop->sub_height = crop->height;
-    }
-    vnr_crop_clear_rectangle (crop);
-
-    return FALSE;
+    g_clear_object (&VNR_CROP_AREA (object)->texture);
+    G_OBJECT_CLASS (vnr_crop_area_parent_class)->finalize (object);
 }
 
-static gboolean
-drawable_button_press_cb (GtkWidget *widget, GdkEventButton *event, VnrCrop *crop)
+static void
+vnr_crop_area_class_init (VnrCropAreaClass *klass)
 {
-    if(event->button == 1)
-    {
-        crop->drawing_rectangle = TRUE;
-        crop->start_x =  event->x;
-        crop->start_y =  event->y;
-    }
+    GtkWidgetClass *widget_class = GTK_WIDGET_CLASS (klass);
 
-    return FALSE;
+    G_OBJECT_CLASS (klass)->finalize = vnr_crop_area_finalize;
+    widget_class->measure = vnr_crop_area_measure;
+    widget_class->snapshot = vnr_crop_area_snapshot;
 }
 
-static gboolean
-drawable_button_release_cb (GtkWidget *widget, GdkEventButton *event, VnrCrop *crop)
+static void
+vnr_crop_area_init (VnrCropArea *area)
 {
-    if(event->button == 1)
-    {
-        crop->drawing_rectangle = FALSE;
+    GtkGesture *drag = gtk_gesture_drag_new ();
 
-        gtk_spin_button_set_range(crop->spin_width, 1,
-                                  (crop->width - crop->sub_x) / crop->zoom);
-        gtk_spin_button_set_range(crop->spin_height, 1,
-                                  (crop->height - crop->sub_y) / crop->zoom);
-
-        vnr_crop_update_spin_button_values (crop);
-    }
-    return FALSE;
-}
-
-static gboolean
-drawable_motion_cb (GtkWidget *widget, GdkEventMotion *event, VnrCrop *crop)
-{
-    if(!crop->drawing_rectangle)
-        return FALSE;
-
-    gdouble x, y;
-    x = event->x;
-    y = event->y;
-
-    x = CLAMP(x, 0, crop->width);
-    y = CLAMP(y, 0, crop->height);
-
-    vnr_crop_clear_rectangle (crop);
-
-    if(x > crop->start_x)
-    {
-        crop->sub_x = crop->start_x;
-        crop->sub_width = x - crop->start_x;
-    }
-    else if(x == crop->start_x)
-    {
-        crop->sub_x = x;
-        crop->sub_width = 1;
-    }
-    else
-    {
-        crop->sub_x = x;
-        crop->sub_width = crop->start_x - x;
-    }
-
-    if(y > crop->start_y)
-    {
-        crop->sub_y = crop->start_y;
-        crop->sub_height = y - crop->start_y;
-    }
-    else if(y == crop->start_y)
-    {
-        crop->sub_y = y;
-        crop->sub_height = 1;
-    }
-    else
-    {
-        crop->sub_y = y;
-        crop->sub_height = crop->start_y - y;
-    }
-
-    crop->drawing_rectangle = FALSE;
-    crop->do_redraw= FALSE;
-
-    vnr_crop_update_spin_button_values (crop);
-
-    crop->drawing_rectangle = TRUE;
-    crop->do_redraw= TRUE;
-
-    vnr_crop_draw_rectangle (crop);
-
-    return FALSE;
+    g_signal_connect (drag, "drag-begin", G_CALLBACK (drag_begin_cb), area);
+    g_signal_connect (drag, "drag-update", G_CALLBACK (drag_update_cb), area);
+    gtk_widget_add_controller (GTK_WIDGET (area), GTK_EVENT_CONTROLLER (drag));
+    gtk_widget_set_cursor_from_name (GTK_WIDGET (area), "crosshair");
+    gtk_widget_set_halign (GTK_WIDGET (area), GTK_ALIGN_CENTER);
 }
 
 /*************************************************************/
-/***** Stuff that deals with the type ************************/
+/***** Dialog ************************************************/
 /*************************************************************/
-static void
-vnr_crop_dispose (GObject *gobject)
+
+static GtkSpinButton *
+add_spin (VnrCropArea *area, GtkWidget *grid, const char *label, int column, int row,
+          int min, int max, int value)
 {
-    VnrCrop *self = VNR_CROP (gobject);
+    GtkWidget *name = gtk_label_new (label);
+    GtkWidget *spin = gtk_spin_button_new_with_range (min, MAX (max, min), 1);
 
-    if (self->preview_pixbuf != NULL)
-        g_object_unref (self->preview_pixbuf);
-    if (self->gc != NULL)
-        g_object_unref (self->gc);
-
-    G_OBJECT_CLASS (vnr_crop_parent_class)->dispose (gobject);
-}
-
-static void
-vnr_crop_class_init (VnrCropClass *klass)
-{
-    GObjectClass *gobject_class = G_OBJECT_CLASS (klass);
-
-    gobject_class->dispose = vnr_crop_dispose;
-}
-
-GObject *
-vnr_crop_new (VnrWindow *vnr_win)
-{
-    VnrCrop *crop;
-
-    crop = g_object_new (VNR_TYPE_CROP, NULL);
-
-    crop->vnr_win = vnr_win;
-
-    return (GObject *) crop;
+    gtk_label_set_xalign (GTK_LABEL (name), 0);
+    gtk_spin_button_set_increments (GTK_SPIN_BUTTON (spin), 1, 10);
+    gtk_spin_button_set_value (GTK_SPIN_BUTTON (spin), value);
+    gtk_editable_set_width_chars (GTK_EDITABLE (spin), 6);
+    gtk_grid_attach (GTK_GRID (grid), name, column, row, 1, 1);
+    gtk_grid_attach (GTK_GRID (grid), spin, column + 1, row, 1, 1);
+    g_signal_connect (spin, "value-changed", G_CALLBACK (spin_changed_cb), area);
+    return GTK_SPIN_BUTTON (spin);
 }
 
 static void
-vnr_crop_init (VnrCrop *crop)
+crop_clicked_cb (GtkWidget *button, VnrCropArea *area)
 {
-    crop->drawing_rectangle = FALSE;
-    crop->do_redraw = TRUE;
+    GtkWidget *dialog = GTK_WIDGET (gtk_widget_get_root (button));
+    GdkRectangle selection;
 
-    crop->sub_x = -1;
-    crop->sub_y = -1;
-    crop->sub_height = -1;
-    crop->sub_width = -1;
-    crop->height = -1;
-    crop->width = -1;
+    /* Takes over a number that was typed without pressing Enter */
+    gtk_spin_button_update (area->spin_x);
+    gtk_spin_button_update (area->spin_y);
+    gtk_spin_button_update (area->spin_width);
+    gtk_spin_button_update (area->spin_height);
 
-    crop->gc = NULL;
-    crop->image = NULL;
-    crop->spin_x = NULL;
-    crop->spin_y = NULL;
-    crop->spin_width = NULL;
-    crop->spin_height = NULL;
-    crop->preview_pixbuf = NULL;
+    selection = area->selection;
+    if (selection.width != area->image_width || selection.height != area->image_height)
+        area->callback (&selection, area->data);
+    gtk_window_destroy (GTK_WINDOW (dialog));
 }
 
-/*************************************************************/
-/***** Actions ***********************************************/
-/*************************************************************/
-gboolean
-vnr_crop_run (VnrCrop *crop)
+void
+vnr_crop_show_dialog (GtkWindow *parent, GdkTexture *texture, int max_width, int max_height,
+                      VnrCropFunc callback, gpointer data)
 {
-    GtkWidget *dialog;
-    gint crop_dialog_response;
+    VnrCropArea *area = g_object_new (VNR_TYPE_CROP_AREA, NULL);
+    GtkWidget *dialog = gtk_window_new ();
+    GtkWidget *box = gtk_box_new (GTK_ORIENTATION_VERTICAL, 12);
+    GtkWidget *grid = gtk_grid_new ();
+    GtkWidget *buttons = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget *button;
+    double shrink;
 
-    dialog = vnr_crop_build_dialog(crop);
+    area->texture = g_object_ref (texture);
+    area->image_width = gdk_texture_get_width (texture);
+    area->image_height = gdk_texture_get_height (texture);
+    area->selection = (GdkRectangle) { 0, 0, area->image_width, area->image_height };
+    area->callback = callback;
+    area->data = data;
 
-    if(dialog == NULL)
-        return FALSE;
+    shrink = MIN (1.0, MIN ((double) max_width / area->image_width,
+                            (double) max_height / area->image_height));
+    area->width = MAX (area->image_width * shrink, 1);
+    area->height = MAX (area->image_height * shrink, 1);
 
-    crop_dialog_response = gtk_dialog_run (GTK_DIALOG (dialog));
+    gtk_window_set_title (GTK_WINDOW (dialog), _("Crop Image"));
+    gtk_window_set_transient_for (GTK_WINDOW (dialog), parent);
+    gtk_window_set_modal (GTK_WINDOW (dialog), TRUE);
+    gtk_window_set_resizable (GTK_WINDOW (dialog), FALSE);
+    vnr_close_on_escape (dialog);
 
-    crop->area.x = gtk_spin_button_get_value_as_int (crop->spin_x);
-    crop->area.y = gtk_spin_button_get_value_as_int (crop->spin_y);
-    crop->area.width = gtk_spin_button_get_value_as_int (crop->spin_width);
-    crop->area.height = gtk_spin_button_get_value_as_int (crop->spin_height);
+    gtk_widget_add_css_class (box, "dialog-content");
+    gtk_window_set_child (GTK_WINDOW (dialog), box);
+    gtk_box_append (GTK_BOX (box), GTK_WIDGET (area));
 
-    gtk_widget_destroy (dialog);
+    gtk_grid_set_column_spacing (GTK_GRID (grid), 6);
+    gtk_grid_set_row_spacing (GTK_GRID (grid), 6);
+    gtk_widget_set_halign (grid, GTK_ALIGN_CENTER);
+    gtk_box_append (GTK_BOX (box), grid);
+    area->updating = TRUE;
+    area->spin_x = add_spin (area, grid, _("X: "), 0, 0, 0, area->image_width - 1, 0);
+    area->spin_y = add_spin (area, grid, _("Y: "), 0, 1, 0, area->image_height - 1, 0);
+    area->spin_width = add_spin (area, grid, _("Width: "), 2, 0, 1,
+                                 area->image_width, area->image_width);
+    area->spin_height = add_spin (area, grid, _("Height: "), 2, 1, 1,
+                                  area->image_height, area->image_height);
+    area->updating = FALSE;
 
-    if(crop->area.x == 0 && crop->area.y == 0
-       && crop->area.width == crop->vnr_win->current_image_width
-       && crop->area.height == crop->vnr_win->current_image_height)
-    {
-        return FALSE;
-    }
-    else
-    {
-        return (crop_dialog_response == GTK_RESPONSE_ACCEPT);
-    }
+    gtk_widget_set_halign (buttons, GTK_ALIGN_END);
+    gtk_box_append (GTK_BOX (box), buttons);
+    button = gtk_button_new_with_mnemonic (g_dgettext ("gtk40", "_Cancel"));
+    g_signal_connect_swapped (button, "clicked", G_CALLBACK (gtk_window_destroy), dialog);
+    gtk_box_append (GTK_BOX (buttons), button);
+    button = gtk_button_new_with_label (_("Crop"));
+    gtk_widget_add_css_class (button, "suggested-action");
+    g_signal_connect (button, "clicked", G_CALLBACK (crop_clicked_cb), area);
+    gtk_box_append (GTK_BOX (buttons), button);
+    gtk_window_set_default_widget (GTK_WINDOW (dialog), button);
+
+    gtk_window_present (GTK_WINDOW (dialog));
 }

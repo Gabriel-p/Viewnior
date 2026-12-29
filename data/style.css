@@ -1,0 +1,8 @@
+.viewer-toolbar { padding: 2px 4px; }
+.viewer-toolbar > separator { margin: 4px; }
+.viewer-toolbar.floating { background-color: @theme_bg_color; }
+.message-area { padding: 8px 12px; background-color: alpha(currentColor, 0.08); font-weight: bold; }
+.viewer-statusbar { padding: 3px 8px; }
+.navigator-button { margin: 16px; }
+.navigator-button > button { color: white; background: rgba(0, 0, 0, 0.6); }
+.dialog-content { padding: 12px; }

@@ -17,2786 +17,2080 @@
  * along with Viewnior.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include <stdlib.h>
-#include <libintl.h>
+#include <config.h>
 #include <glib/gi18n.h>
-#define _(String) gettext (String)
+#include <math.h>
 
-#include "config.h"
-#include <glib/gstdio.h>
-#include <gtk/gtk.h>
-#include <gdk/gdkkeysyms.h>
-#include <errno.h>
-#include <sys/stat.h>
-#include <sys/types.h>
-#include <sys/wait.h>
 #include "vnr-window.h"
-#include "uni-scroll-win.h"
-#include "uni-anim-view.h"
-#include "vnr-tools.h"
+#include "vnr-crop.h"
 #include "vnr-file.h"
 #include "vnr-message-area.h"
+#include "vnr-prefs.h"
 #include "vnr-properties-dialog.h"
-#include "vnr-crop.h"
-#include "uni-exiv2.hpp"
-#include "uni-utils.h"
+#include "uni-image-view.h"
+#include "uni-nav.h"
 
-/* Timeout to hide the toolbar in fullscreen mode */
+/* Time without mouse movement that hides the toolbar in fullscreen mode */
 #define FULLSCREEN_TIMEOUT 1000
-#define DARK_BACKGROUND_COLOR "#222222"
+/* How long to hold back a new window, so that it can open with the image in it
+ * and at the right size, instead of empty */
+#define PRESENT_TIMEOUT 1000
+/* Loads that take longer than this show a busy cursor */
+#define BUSY_TIMEOUT 200
+/* The neighbours of images that take up more memory than this aren't preloaded */
+#define PRELOAD_MAX_BYTES (200 * 1024 * 1024)
+/* Touchpad scroll distance that counts as one step of a mouse wheel */
+#define PIXELS_PER_WHEEL_STEP 40.0
 
-G_DEFINE_TYPE (VnrWindow, vnr_window, GTK_TYPE_WINDOW);
+typedef enum {
+    MODE_NORMAL,
+    MODE_FULLSCREEN,
+    MODE_SLIDESHOW,             /* always fullscreen, too */
+} VnrWindowMode;
 
-static void vnr_window_unfullscreen (VnrWindow *window);
-static void stop_slideshow(VnrWindow *window);
-static void start_slideshow(VnrWindow *window);
-static void restart_slideshow(VnrWindow *window);
-static void allow_slideshow(VnrWindow *window);
-static gint get_top_widgets_height(VnrWindow *window);
+struct _VnrWindow {
+    GtkApplicationWindow parent;
 
-static void leave_fs_cb (GtkButton *button, VnrWindow *window);
-static void toggle_show_next_cb (GtkToggleButton *togglebutton, VnrWindow *window);
-static void spin_value_change_cb (GtkSpinButton *spinbutton, VnrWindow *window);
-static void save_image_cb (GtkWidget *widget, VnrWindow *window);
-static void zoom_changed_cb (UniImageView *view, VnrWindow *window);
-static gboolean fullscreen_timeout_cb (VnrWindow *window);
-static gboolean leave_image_area_cb(GtkWidget * widget, GdkEventCrossing * ev, VnrWindow *window);
-static gboolean fullscreen_motion_cb(GtkWidget * widget, GdkEventMotion * ev, VnrWindow *window);
-static void open_with_launch_application_cb (GtkAction *action, VnrWindow *window);
+    GtkWidget *layout;
+    GtkWidget *menu_bar;        /* created when first shown */
+    GtkWidget *toolbar;
+    GtkWidget *menu_button;
+    GtkWidget *message_area;
+    GtkWidget *overlay;
+    GtkWidget *scrolled;
+    GtkWidget *view;
+    GtkWidget *nav_button;
+    GtkWidget *statusbar;
+    GtkWidget *context_menu;    /* created when first shown */
+    GtkWidget *properties;      /* created when first shown */
 
-const gchar *ui_definition = "<ui>"
-  "<menubar name=\"MainMenu\">"
-    "<menu action=\"File\">"
-      "<menuitem action=\"FileOpen\"/>"
-      "<menuitem action=\"FileOpenDir\"/>"
-      "<menu action=\"FileOpenWith\">"
-         "<placeholder name=\"AppEntries\"/>"
-      "</menu>"
-      "<separator/>"
-      "<menuitem action=\"FileSave\"/>"
-      "<menuitem action=\"FileReload\"/>"
-      "<separator/>"
-      "<menuitem action=\"FileProperties\"/>"
-      "<separator/>"
-      "<menuitem action=\"FileClose\"/>"
-    "</menu>"
-    "<menu action=\"Edit\">"
-      "<menuitem action=\"FileDelete\"/>"
-      "<separator/>"
-      "<menuitem action=\"EditPreferences\"/>"
-    "</menu>"
-    "<menu action=\"View\">"
-      "<menuitem action=\"ViewMenuBar\"/>"
-      "<menuitem action=\"ViewToolbar\"/>"
-      "<menuitem action=\"ViewScrollbar\"/>"
-      "<menuitem action=\"ViewStatusbar\"/>"
-      "<separator/>"
-      "<menuitem action=\"ViewZoomIn\"/>"
-      "<menuitem action=\"ViewZoomOut\"/>"
-      "<menuitem action=\"ViewZoomNormal\"/>"
-      "<menuitem action=\"ViewZoomFit\"/>"
-      "<separator/>"
-      "<menuitem name=\"Fullscreen\" action=\"ViewFullscreen\"/>"
-      "<menuitem name=\"Slideshow\" action=\"ViewSlideshow\"/>"
-      "<separator/>"
-      "<menuitem name=\"ResizeWindow\" action=\"ViewResizeWindow\"/>"
-    "</menu>"
-    "<menu action=\"Image\">"
-      "<menuitem action=\"ImageFlipVertical\"/>"
-      "<menuitem action=\"ImageFlipHorizontal\"/>"
-      "<separator/>"
-      "<menuitem action=\"ImageRotateCW\"/>"
-      "<menuitem action=\"ImageRotateCCW\"/>"
-      "<separator/>"
-      "<menuitem action=\"ImageCrop\"/>"
-      "<placeholder name=\"WallpaperEntry\"/>"
-    "</menu>"
-    "<menu action=\"Go\">"
-      "<menuitem name=\"GoPrevious\" action=\"GoPrevious\"/>"
-      "<menuitem name=\"GoNext\" action=\"GoNext\"/>"
-      "<separator/>"
-      "<menuitem name=\"GoFirst\" action=\"GoFirst\"/>"
-      "<menuitem name=\"GoLast\" action=\"GoLast\"/>"
-    "</menu>"
-    "<menu action=\"Help\">"
-      "<menuitem action=\"HelpAbout\"/>"
-    "</menu>"
-  "</menubar>"
-  "<popup name=\"ButtonMenu\">"
-    "<menuitem action=\"FileOpen\"/>"
-    "<menuitem action=\"FileOpenDir\"/>"
-    "<menu action=\"FileOpenWith\">"
-       "<placeholder name=\"AppEntries\"/>"
-    "</menu>"
-    "<separator/>"
-    "<menuitem action=\"FileSave\"/>"
-    "<menuitem action=\"FileReload\"/>"
-    "<menuitem action=\"FileProperties\"/>"
-    "<separator/>"
-    "<menu action=\"Edit\">"
-      "<menuitem action=\"FileDelete\"/>"
-      "<separator/>"
-    "</menu>"
-    "<menu action=\"View\">"
-      "<menuitem action=\"ViewZoomIn\"/>"
-      "<menuitem action=\"ViewZoomOut\"/>"
-      "<menuitem action=\"ViewZoomNormal\"/>"
-      "<menuitem action=\"ViewZoomFit\"/>"
-      "<separator/>"
-      "<menuitem action=\"ViewMenuBar\"/>"
-      "<menuitem action=\"ViewToolbar\"/>"
-      "<menuitem action=\"ViewScrollbar\"/>"
-      "<menuitem action=\"ViewStatusbar\"/>"
-      "<menuitem name=\"Fullscreen\" action=\"ViewFullscreen\"/>"
-      "<menuitem name=\"Slideshow\" action=\"ViewSlideshow\"/>"
-      "<separator/>"
-      "<menuitem name=\"ResizeWindow\" action=\"ViewResizeWindow\"/>"
-    "</menu>"
-    "<menu action=\"Image\">"
-      "<menuitem action=\"ImageFlipVertical\"/>"
-      "<menuitem action=\"ImageFlipHorizontal\"/>"
-      "<separator/>"
-      "<menuitem action=\"ImageRotateCW\"/>"
-      "<menuitem action=\"ImageRotateCCW\"/>"
-      "<separator/>"
-      "<menuitem action=\"ImageCrop\"/>"
-      "<placeholder name=\"WallpaperEntry\"/>"
-    "</menu>"
-    "<separator/>"
-    "<menuitem action=\"EditPreferences\"/>"
-    "<separator/>"
-    "<menuitem action=\"HelpAbout\"/>"
-    "<menuitem action=\"FileClose\"/>"
-  "</popup>"
-  "<toolbar name=\"Toolbar\">"
-    "<toolitem action=\"GoPrevious\"/>"
-    "<toolitem action=\"GoNext\"/>"
-    "<separator/>"
-    "<toolitem action=\"ViewZoomIn\"/>"
-    "<toolitem action=\"ViewZoomOut\"/>"
-    "<toolitem action=\"ViewZoomNormal\"/>"
-    "<toolitem action=\"ViewZoomFit\"/>"
-    "<separator/>"
-    "<toolitem action=\"ImageRotateCCW\"/>"
-    "<toolitem action=\"ImageRotateCW\"/>"
-    "<separator expand=\"true\"/>"
-    "<toolitem action=\"Properties\"/>"
-  "</toolbar>"
-  "<popup name=\"PopupMenu\">"
-    "<menuitem name=\"GoPrevious\" action=\"GoPrevious\"/>"
-    "<menuitem name=\"GoNext\" action=\"GoNext\"/>"
-    "<separator/>"
-    "<menu action=\"FileOpenWith\">"
-       "<placeholder name=\"AppEntries\"/>"
-    "</menu>"
-    "<separator/>"
-    "<menuitem action=\"ViewZoomIn\"/>"
-    "<menuitem action=\"ViewZoomOut\"/>"
-    "<menuitem action=\"ViewZoomNormal\"/>"
-    "<menuitem action=\"ViewZoomFit\"/>"
-    "<placeholder name=\"WallpaperEntry\"/>"
-    "<separator/>"
-    "<menuitem name=\"MenuBar\" action=\"ViewMenuBar\"/>"
-    "<menuitem name=\"Toolbar\" action=\"ViewToolbar\"/>"
-    "<menuitem name=\"Scrollbar\" action=\"ViewScrollbar\"/>"
-    "<menuitem name=\"Statusbar\" action=\"ViewStatusbar\"/>"
-    "<menuitem name=\"Fullscreen\" action=\"ViewFullscreen\"/>"
-    "<separator/>"
-    "<menuitem action=\"FileProperties\"/>"
-  "</popup>"
-  "<accelerator name=\"ControlEqualAccel\" action=\"ControlEqual\"/>"
-  "<accelerator name=\"ControlKPAddAccel\" action=\"ControlKpAdd\"/>"
-  "<accelerator name=\"ControlKPSubAccel\" action=\"ControlKpSub\"/>"
-  "<accelerator name=\"DeleteAccel\" action=\"Delete\"/>"
-"</ui>";
+    GtkWidget *fs_controls;     /* created when first shown */
+    GtkWidget *fs_filename;
+    GtkWidget *fs_seconds;
+    GtkWidget *fs_toggle;
+    GtkWidget *fs_timeout;
 
+    /* @index is the image the user asked for. Usually that is @image, but while
+     * it is being decoded, it is @pending and @image is still the previous one. */
+    GPtrArray *files;
+    guint index;
+    VnrImage *image;
+    VnrImage *pending;
+    GPtrArray *cache;           /* decoded or loading images next to this one */
+    GCancellable *listing;
 
-const gchar *ui_definition_wallpaper = "<ui>"
-  "<menubar name=\"MainMenu\">"
-    "<menu action=\"Image\">"
-      "<placeholder name=\"WallpaperEntry\">"
-        "<separator/>"
-        "<menuitem name=\"Wallpaper\" action=\"SetAsWallpaper\"/>"
-      "</placeholder>"
-    "</menu>"
-  "</menubar>"
-  "<popup name=\"ButtonMenu\">"
-    "<menu action=\"Image\">"
-      "<placeholder name=\"WallpaperEntry\">"
-        "<separator/>"
-        "<menuitem name=\"Wallpaper\" action=\"SetAsWallpaper\"/>"
-      "</placeholder>"
-    "</menu>"
-  "</popup>"
-  "<popup name=\"PopupMenu\">"
-    "<placeholder name=\"WallpaperEntry\">"
-      "<separator/>"
-      "<menuitem action=\"SetAsWallpaper\"/>"
-    "</placeholder>"
-  "</popup>"
-"</ui>";
+    char *format;               /* to save @image in, NULL if impossible */
+    gboolean saving;
+    gboolean presented;
+    gboolean sized;             /* to fit the first image */
+    gboolean start_slideshow;
+
+    VnrWindowMode mode;
+    gboolean toolbar_floating;
+    double pointer_x;
+    double pointer_y;
+    double wheel_steps;
+    double pinch_zoom;
+
+    guint present_source;
+    guint busy_source;
+    guint slideshow_source;
+    guint autohide_source;
+    guint update_source;
+    guint next_source;
+    guint preload_source;
+};
+
+G_DEFINE_FINAL_TYPE (VnrWindow, vnr_window, GTK_TYPE_APPLICATION_WINDOW)
+
+static void show_file            (VnrWindow *window);
+static void save_image           (VnrWindow *window);
+static void set_mode             (VnrWindow *window, VnrWindowMode mode);
+static void update_open_with     (VnrWindow *window);
 
 /*************************************************************/
-/***** Private actions ***************************************/
+/***** Helpers ***********************************************/
 /*************************************************************/
-/* Modified version of eog's eog_window_update_openwith_menu */
-static void
-vnr_window_update_openwith_menu (VnrWindow *window)
+
+static UniImageView *
+get_view (VnrWindow *window)
 {
-    GFile *file;
-    GFileInfo *file_info;
-    GList *iter;
-    gchar *label, *tip;
-    const gchar *mime_type;
-    GtkAction *action;
-    GList *apps;
-    guint action_id = 0;
+    return UNI_IMAGE_VIEW (window->view);
+}
 
-    file = g_file_new_for_path ((gchar*)VNR_FILE(window->file_list->data)->path);
-    file_info = g_file_query_info (file,
-                       G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE,
-                       0, NULL, NULL);
+static VnrMessageArea *
+get_message_area (VnrWindow *window)
+{
+    return VNR_MESSAGE_AREA (window->message_area);
+}
 
-    if (file_info == NULL)
-        return;
+static VnrFile *
+get_file (VnrWindow *window)
+{
+    return window->files->len ? g_ptr_array_index (window->files, window->index) : NULL;
+}
+
+/* The image to work on, or NULL if there is none or a different one is coming */
+static VnrImage *
+get_current_image (VnrWindow *window)
+{
+    if (window->pending || window->saving || !window->image || window->image->error)
+        return NULL;
+    return window->image;
+}
+
+static void
+set_action_enabled (VnrWindow *window, const char *name, gboolean enabled)
+{
+    GAction *action = g_action_map_lookup_action (G_ACTION_MAP (window), name);
+
+    g_simple_action_set_enabled (G_SIMPLE_ACTION (action), enabled);
+}
+
+static void
+set_action_state (VnrWindow *window, const char *name, gboolean state)
+{
+    GAction *action = g_action_map_lookup_action (G_ACTION_MAP (window), name);
+
+    g_simple_action_set_state (G_SIMPLE_ACTION (action), g_variant_new_boolean (state));
+}
+
+static void
+get_monitor_size (VnrWindow *window, int *width, int *height)
+{
+    GdkDisplay *display = gtk_widget_get_display (GTK_WIDGET (window));
+    GdkSurface *surface = gtk_native_get_surface (GTK_NATIVE (window));
+    GdkMonitor *monitor = surface ? gdk_display_get_monitor_at_surface (display, surface) : NULL;
+    GdkRectangle area = { 0, 0, 1024, 768 };
+
+    if (monitor)
+        g_object_ref (monitor);
     else
-        mime_type = g_file_info_get_content_type (file_info);
+        monitor = g_list_model_get_item (gdk_display_get_monitors (display), 0);
+    if (monitor)
+        gdk_monitor_get_geometry (monitor, &area);
+    g_clear_object (&monitor);
 
-    if (window->open_with_menu_id != 0)
-    {
-           gtk_ui_manager_remove_ui (window->ui_mngr, window->open_with_menu_id);
-           window->open_with_menu_id = 0;
-    }
-
-    if (window->actions_open_with != NULL)
-    {
-          gtk_ui_manager_remove_action_group (window->ui_mngr, window->actions_open_with);
-          window->actions_open_with = NULL;
-    }
-
-    if (mime_type == NULL)
-    {
-            g_object_unref (file_info);
-            return;
-    }
-
-    apps = g_app_info_get_all_for_type (mime_type);
-
-    g_object_unref (file_info);
-
-    if (!apps)
-            return;
-
-    window->actions_open_with = gtk_action_group_new ("OpenWithActions");
-    gtk_ui_manager_insert_action_group (window->ui_mngr, window->actions_open_with, -1);
-
-    window->open_with_menu_id = gtk_ui_manager_new_merge_id (window->ui_mngr);
-
-    for (iter = apps; iter; iter = iter->next) {
-        GAppInfo *app = iter->data;
-        gchar name[64];
-
-        /* Do not include viewnior itself */
-        if (g_ascii_strcasecmp (g_app_info_get_executable (app),
-                                g_get_prgname ()) == 0)
-        {
-                g_object_unref (app);
-                continue;
-        }
-
-        g_snprintf (name, sizeof (name), "OpenWith%u", action_id++);
-
-        label = g_strdup (g_app_info_get_name (app));
-        tip = g_strdup_printf (_("Use \"%s\" to open the selected image"), g_app_info_get_name (app));
-        action = gtk_action_new (name, label, tip, NULL);
-
-        g_free (label);
-        g_free (tip);
-
-        g_object_set_data_full (G_OBJECT (action), "app", app,
-                                (GDestroyNotify) g_object_unref);
-
-        g_signal_connect (action,
-                          "activate",
-                          G_CALLBACK (open_with_launch_application_cb),
-                          window);
-
-        gtk_action_group_add_action (window->actions_open_with, action);
-        g_object_unref (action);
-
-        gtk_ui_manager_add_ui (window->ui_mngr,
-                        window->open_with_menu_id,
-                        "/MainMenu/File/FileOpenWith/AppEntries",
-                        name,
-                        name,
-                        GTK_UI_MANAGER_MENUITEM,
-                        FALSE);
-        gtk_ui_manager_add_ui (window->ui_mngr,
-                        window->open_with_menu_id,
-                        "/MainMenu/FileOpenWith/AppEntries",
-                        name,
-                        name,
-                        GTK_UI_MANAGER_MENUITEM,
-                        FALSE);
-        gtk_ui_manager_add_ui (window->ui_mngr,
-                        window->open_with_menu_id,
-                        "/PopupMenu/FileOpenWith/AppEntries",
-                        name,
-                        name,
-                        GTK_UI_MANAGER_MENUITEM,
-                        FALSE);
-    }
-
-    g_list_free (apps);
-}
-
-static void
-vnr_window_save_accel_map()
-{
-    gchar *accelfile = g_build_filename (g_get_user_config_dir(), PACKAGE,
-                                         "accel_map", NULL);
-
-    gtk_accel_map_save (accelfile);
-    g_free (accelfile);
-}
-
-static void
-vnr_window_load_accel_map()
-{
-    gchar *accelfile = g_build_filename (g_get_user_config_dir(), PACKAGE,
-                                         "accel_map", NULL);
-
-    gtk_accel_map_load (accelfile);
-    g_free (accelfile);
-}
-
-static void
-vnr_window_hide_cursor(VnrWindow *window)
-{
-    gdk_window_set_cursor (gtk_widget_get_window(GTK_WIDGET(window)), gdk_cursor_new(GDK_BLANK_CURSOR));
-    window->cursor_is_hidden = TRUE;
-    gdk_flush();
-}
-
-static void
-vnr_window_show_cursor(VnrWindow *window)
-{
-    gdk_window_set_cursor (gtk_widget_get_window(GTK_WIDGET(window)), gdk_cursor_new(GDK_LEFT_PTR));
-    window->cursor_is_hidden = FALSE;
-    gdk_flush();
-}
-
-static void
-update_fs_filename_label(VnrWindow *window)
-{
-    if(window->mode == VNR_WINDOW_MODE_NORMAL)
-        return;
-
-    gint position, total;
-    char *buf;
-
-    get_position_of_element_in_list(window->file_list, &position, &total);
-    buf = g_strdup_printf ("%s - %i/%i",
-                           VNR_FILE(window->file_list->data)->display_name,
-                           position, total);
-
-    gtk_label_set_text(GTK_LABEL(window->fs_filename_label), buf);
-
-    g_free(buf);
+    *width = area.width * 0.9 - 100;
+    *height = area.height * 0.9 - 100;
 }
 
 static gboolean
-next_image_src(VnrWindow *window)
+escape_cb (GtkWidget *widget, GVariant *args, gpointer data)
 {
-    if(g_list_length(g_list_first(window->file_list)) <= 1)
-        return FALSE;
-    else
-        vnr_window_next(window, FALSE);
-
-    window->ss_source_tag = g_timeout_add_seconds (window->ss_timeout,
-                                                   (GSourceFunc)next_image_src,
-                                                   window);
-
-    return FALSE;
-}
-
-static void
-fullscreen_unset_timeout(VnrWindow *window)
-{
-    if(window->fs_source != NULL)
-    {
-        g_source_unref (window->fs_source);
-        g_source_destroy (window->fs_source);
-        window->fs_source = NULL;
-    }
-}
-
-static void
-fullscreen_set_timeout(VnrWindow *window)
-{
-    fullscreen_unset_timeout(window);
-
-    window->fs_source = g_timeout_source_new (FULLSCREEN_TIMEOUT);
-    g_source_set_callback (window->fs_source,
-                           (GSourceFunc)fullscreen_timeout_cb,
-                           window, NULL);
-
-    g_source_attach (window->fs_source, NULL);
-}
-
-static GtkWidget *
-get_fs_controls(VnrWindow *window)
-{
-    if(window->fs_controls != NULL)
-        return window->fs_controls;
-
-    GtkWidget *box;
-    GtkToolItem *item;
-    GtkWidget *widget;
-    GtkAdjustment *spinner_adj;
-
-    /* Tool item, that contains the hbox */
-    item = gtk_tool_item_new();
-    gtk_tool_item_set_expand(item, TRUE);
-
-    box = gtk_hbox_new(FALSE, 0);
-    gtk_container_add (GTK_CONTAINER (item), box);
-
-    widget = gtk_button_new_from_stock(GTK_STOCK_LEAVE_FULLSCREEN);
-    g_signal_connect(widget, "clicked", G_CALLBACK(leave_fs_cb), window);
-    gtk_box_pack_end (GTK_BOX(box), widget, FALSE, FALSE, 0);
-
-    /* Create label for the current image's filename */
-    widget = gtk_label_new(NULL);
-    gtk_label_set_ellipsize (GTK_LABEL(widget), PANGO_ELLIPSIZE_END);
-    gtk_label_set_selectable (GTK_LABEL(widget), TRUE);
-    window->fs_filename_label = widget;
-    gtk_box_pack_end (GTK_BOX(box), widget, TRUE, TRUE, 10);
-
-
-    widget = gtk_vseparator_new();
-    gtk_box_pack_start (GTK_BOX(box), widget, FALSE, FALSE, 0);
-
-    widget = gtk_check_button_new_with_label(_("Show next image after: "));
-    g_signal_connect (widget, "toggled", G_CALLBACK(toggle_show_next_cb),
-                      window);
-    gtk_box_pack_start (GTK_BOX(box), widget, FALSE, FALSE, 0);
-    window->toggle_btn = widget;
-
-    /* Create spin button to adjust slideshow's timeout */
-    //spinner_adj = (GtkAdjustment *) gtk_adjustment_new (5, 1.0, 30.0, 1.0, 1.0, 0);
-    spinner_adj = (GtkAdjustment *) gtk_adjustment_new (window->prefs->slideshow_timeout, 1.0, 30.0, 1.0, 1.0, 0);
-    widget = gtk_spin_button_new (spinner_adj, 1.0, 0);
-    gtk_spin_button_set_snap_to_ticks (GTK_SPIN_BUTTON(widget), TRUE);
-    gtk_spin_button_set_update_policy (GTK_SPIN_BUTTON(widget),
-                                       GTK_UPDATE_ALWAYS);
-    g_signal_connect (widget, "value-changed",
-                      G_CALLBACK(spin_value_change_cb), window);
-    gtk_box_pack_start (GTK_BOX(box), widget, FALSE, FALSE, 0);
-    window->ss_timeout_widget = widget;
-
-    window->fs_seconds_label = gtk_label_new(ngettext(" second", " seconds", 5));
-    gtk_box_pack_start (GTK_BOX(box), window->fs_seconds_label, FALSE, FALSE, 0);
-
-    window->fs_controls = GTK_WIDGET(item);
-
-    gtk_widget_show_all (window->fs_controls);
-    return window->fs_controls;
-}
-
-static void
-vnr_window_set_drag(VnrWindow *window)
-{
-    gtk_drag_dest_set (GTK_WIDGET (window),
-                       GTK_DEST_DEFAULT_MOTION | GTK_DEST_DEFAULT_DROP,
-                       NULL, 0,
-                       GDK_ACTION_COPY | GDK_ACTION_ASK);
-    gtk_drag_dest_add_uri_targets (GTK_WIDGET (window));
-}
-
-static void
-vnr_window_fullscreen(VnrWindow *window)
-{
-    GdkColor color;
-    GtkAction *action;
-
-    gdk_color_parse ("black", &color);
-
-    gtk_widget_hide(window->menu_bar);
-    gtk_window_fullscreen(GTK_WINDOW(window));
-
-    window->mode = VNR_WINDOW_MODE_FULLSCREEN;
-    action = gtk_action_group_get_action (window->actions_image,
-                                          "ViewFullscreen");
-
-    gtk_toggle_action_set_active (GTK_TOGGLE_ACTION (action), TRUE);
-    gtk_widget_modify_bg(window->view, GTK_STATE_NORMAL, &color);
-
-    if (window->prefs->fit_on_fullscreen)
-        uni_image_view_set_zoom_mode (UNI_IMAGE_VIEW(window->view),
-                                      VNR_PREFS_ZOOM_FIT);
-
-    update_fs_filename_label(window);
-    gtk_widget_hide (window->toolbar);
-    gtk_widget_hide (window->statusbar);
-
-    if (window->prefs->show_menu_bar)
-        gtk_widget_show (window->properties_button);
-
-    gtk_widget_show (window->fs_controls);
-
-    stop_slideshow(window);
-
-    /* Reset timeouts for the toolbar autohide when the mouse
-     * moves over the UniImageviewer.
-     * "after" because it must be called after the uniImageView's
-     * callback (when the image is dragged).*/
-    g_signal_connect_after (window->view,
-                            "motion-notify-event",
-                            G_CALLBACK (fullscreen_motion_cb),
-                            window);
-
-    /* Never hide the toolbar, while the mouse is over it */
-    g_signal_connect (window->toolbar,
-                      "enter-notify-event",
-                      G_CALLBACK (leave_image_area_cb),
-                      window);
-
-    g_signal_connect (window->msg_area,
-                      "enter-notify-event",
-                      G_CALLBACK (leave_image_area_cb),
-                      window);
-
-    fullscreen_set_timeout(window);
-}
-
-static void
-vnr_window_unfullscreen(VnrWindow *window)
-{
-    if(window->mode == VNR_WINDOW_MODE_NORMAL)
-        return;
-
-    GtkAction *action;
-
-    stop_slideshow(window);
-    window->mode = VNR_WINDOW_MODE_NORMAL;
-
-    gtk_widget_show(window->menu_bar);
-    gtk_window_unfullscreen(GTK_WINDOW(window));
-    action = gtk_action_group_get_action (window->actions_image,
-                                          "ViewFullscreen");
-
-    gtk_toggle_action_set_active (GTK_TOGGLE_ACTION (action), FALSE);
-
-    if (window->prefs->dark_background) {
-        GdkColor color;
-        gdk_color_parse (DARK_BACKGROUND_COLOR, &color);
-        gtk_widget_modify_bg(window->view, GTK_STATE_NORMAL, &color);
-    }
-    else {
-        gtk_widget_modify_bg(window->view, GTK_STATE_NORMAL, NULL);
-    }
-
-    if (window->prefs->fit_on_fullscreen)
-        uni_image_view_set_zoom_mode (UNI_IMAGE_VIEW(window->view),
-                                      window->prefs->zoom);
-
-    if(window->prefs->show_menu_bar)
-        gtk_widget_hide (window->properties_button);
-    else
-        gtk_widget_hide (window->menu_bar);
-
-    gtk_widget_hide (window->fs_controls);
-
-    if(!window->prefs->show_toolbar)
-        gtk_widget_hide (window->toolbar);
-    else
-        gtk_widget_show (window->toolbar);
-
-    if(!window->prefs->show_statusbar)
-        gtk_widget_hide (window->statusbar);
-    else
-        gtk_widget_show (window->statusbar);
-
-    g_signal_handlers_disconnect_by_func(window->view,
-                                         G_CALLBACK(fullscreen_motion_cb),
-                                         window);
-
-    g_signal_handlers_disconnect_by_func(window->toolbar,
-                                         G_CALLBACK(leave_image_area_cb),
-                                         window);
-
-    g_signal_handlers_disconnect_by_func(window->msg_area,
-                                         G_CALLBACK(leave_image_area_cb),
-                                         window);
-
-    fullscreen_unset_timeout(window);
-    vnr_window_show_cursor(window);
-}
-
-static void
-stop_slideshow(VnrWindow *window)
-{
-    if(!window->slideshow)
-        return;
-
-    if(window->mode != VNR_WINDOW_MODE_SLIDESHOW)
-        return;
-
-    GtkAction *action;
-
-    action = gtk_action_group_get_action (window->actions_collection,
-                                          "ViewSlideshow");
-
-    window->slideshow = FALSE;
-    gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON(window->toggle_btn), FALSE);
-    gtk_toggle_action_set_active (GTK_TOGGLE_ACTION (action), FALSE);
-    window->slideshow = TRUE;
-
-    window->mode = VNR_WINDOW_MODE_FULLSCREEN;
-
-    g_source_remove (window->ss_source_tag);
-}
-
-static void
-start_slideshow(VnrWindow *window)
-{
-    if(!window->slideshow)
-        return;
-
-    if(window->mode == VNR_WINDOW_MODE_SLIDESHOW)
-        return;
-
-    window->mode = VNR_WINDOW_MODE_SLIDESHOW;
-
-    window->ss_source_tag = g_timeout_add_seconds (window->ss_timeout,
-                                                   (GSourceFunc)next_image_src,
-                                                   window);
-
-    GtkAction *action;
-
-    action = gtk_action_group_get_action (window->actions_collection,
-                                          "ViewSlideshow");
-
-    window->slideshow = FALSE;
-    gtk_toggle_button_set_active (GTK_TOGGLE_BUTTON(window->toggle_btn), TRUE);
-    gtk_toggle_action_set_active (GTK_TOGGLE_ACTION (action), TRUE);
-    window->slideshow = TRUE;
-}
-
-static void
-restart_slideshow(VnrWindow *window)
-{
-    if(!window->slideshow)
-        return;
-
-    if(window->mode != VNR_WINDOW_MODE_SLIDESHOW)
-        return;
-
-    g_source_remove (window->ss_source_tag);
-    window->ss_source_tag = g_timeout_add_seconds (window->ss_timeout,
-                                                   (GSourceFunc)next_image_src,
-                                                   window);
-}
-
-static void
-allow_slideshow(VnrWindow *window)
-{
-    if(window->slideshow)
-        return;
-
-    window->slideshow = TRUE;
-
-    gtk_widget_set_sensitive(window->toggle_btn, TRUE);
-}
-
-static gint
-get_top_widgets_height(VnrWindow *window)
-{
-    GtkAllocation allocation;
-
-    if (!window->prefs->show_menu_bar && !window->prefs->show_toolbar)
-    {
-        return 0;
-    }
-
-    gtk_widget_get_allocation (window->menus, &allocation);
-
-    return allocation.height;
-}
-
-void
-deny_slideshow(VnrWindow *window)
-{
-    if(!window->slideshow)
-        return;
-
-    window->slideshow = FALSE;
-
-    gtk_widget_set_sensitive(window->toggle_btn, FALSE);
-}
-
-static void
-rotate_pixbuf(VnrWindow *window, GdkPixbufRotation angle)
-{
-    GdkPixbuf *result;
-
-    if(!window->cursor_is_hidden)
-        gdk_window_set_cursor(gtk_widget_get_window(GTK_WIDGET(window)),
-                              gdk_cursor_new(GDK_WATCH));
-    /* This makes the cursor show NOW */
-    gdk_flush();
-
-    /* Stop slideshow while editing the image */
-    stop_slideshow(window);
-
-    result = gdk_pixbuf_rotate_simple(UNI_IMAGE_VIEW(window->view)->pixbuf,
-                                      angle);
-
-    if(result == NULL)
-    {
-        vnr_message_area_show(VNR_MESSAGE_AREA(window->msg_area),
-                              TRUE, _("Not enough virtual memory."),
-                              FALSE);
-        return;
-    }
-
-    uni_anim_view_set_static(UNI_ANIM_VIEW(window->view), result);
-
-    if(!window->cursor_is_hidden)
-        gdk_window_set_cursor(gtk_widget_get_window(GTK_WIDGET(window)),
-                              gdk_cursor_new(GDK_LEFT_PTR));
-    g_object_unref(result);
-
-    window->current_image_width = gdk_pixbuf_get_width (result);
-    window->current_image_height = gdk_pixbuf_get_height (result);
-
-    if(gtk_widget_get_visible(window->props_dlg))
-        vnr_properties_dialog_update_image(VNR_PROPERTIES_DIALOG(window->props_dlg));
-
-    /* Extra conditions. Rotating 180 degrees is also flipping horizontal and vertical */
-    if((window->modifications & (4))^((angle==GDK_PIXBUF_ROTATE_CLOCKWISE)<<2))
-        window->modifications ^= 3;
-
-    window->modifications ^= 4;
-    gtk_action_group_set_sensitive(window->action_save, window->modifications);
-
-    if(window->modifications == 0 && window->prefs->behavior_modify != VNR_PREFS_MODIFY_IGNORE)
-    {
-        vnr_message_area_hide(VNR_MESSAGE_AREA(window->msg_area));
-        return;
-    }
-
-    if(window->writable_format_name == NULL)
-        vnr_message_area_show(VNR_MESSAGE_AREA(window->msg_area),
-                              TRUE,
-                              _("Image modifications cannot be saved.\nWriting in this format is not supported."),
-                              FALSE);
-    else if(window->prefs->behavior_modify == VNR_PREFS_MODIFY_SAVE)
-        save_image_cb(NULL, window);
-    else if(window->prefs->behavior_modify == VNR_PREFS_MODIFY_ASK)
-        vnr_message_area_show_with_button(VNR_MESSAGE_AREA(window->msg_area),
-                                          FALSE,
-                                          _("Save modifications?\nThis will overwrite the image and may reduce its quality!"),
-                                          FALSE, GTK_STOCK_SAVE,
-                                          G_CALLBACK(save_image_cb));
-}
-
-static void
-flip_pixbuf(VnrWindow *window, gboolean horizontal)
-{
-    GdkPixbuf *result;
-
-    if(!window->cursor_is_hidden)
-        gdk_window_set_cursor (gtk_widget_get_window(GTK_WIDGET(window)),
-                               gdk_cursor_new(GDK_WATCH));
-    /* This makes the cursor show NOW */
-    gdk_flush();
-
-    result = gdk_pixbuf_flip(UNI_IMAGE_VIEW(window->view)->pixbuf,
-                             horizontal);
-
-    if(result == NULL)
-    {
-        vnr_message_area_show(VNR_MESSAGE_AREA(window->msg_area),
-                              TRUE, _("Not enough virtual memory."),
-                              FALSE);
-        return;
-    }
-
-    uni_anim_view_set_static(UNI_ANIM_VIEW(window->view), result);
-
-    if(gtk_widget_get_visible(window->props_dlg))
-        vnr_properties_dialog_update_image(VNR_PROPERTIES_DIALOG(window->props_dlg));
-
-    if(!window->cursor_is_hidden)
-        gdk_window_set_cursor (gtk_widget_get_window(GTK_WIDGET(window)),
-                               gdk_cursor_new(GDK_LEFT_PTR));
-    g_object_unref(result);
-
-    /* Extra conditions. Rotating 180 degrees is also flipping horizontal and vertical */
-    window->modifications ^= (window->modifications&4)?1+horizontal:2-horizontal;
-
-    gtk_action_group_set_sensitive(window->action_save, window->modifications);
-
-    if(window->modifications == 0)
-    {
-        vnr_message_area_hide(VNR_MESSAGE_AREA(window->msg_area));
-        return;
-    }
-
-    if(window->writable_format_name == NULL)
-        vnr_message_area_show(VNR_MESSAGE_AREA(window->msg_area),
-                              TRUE,
-                              _("Image modifications cannot be saved.\nWriting in this format is not supported."),
-                              FALSE);
-    else if(window->prefs->behavior_modify == VNR_PREFS_MODIFY_SAVE)
-        save_image_cb(NULL, window);
-    else if(window->prefs->behavior_modify == VNR_PREFS_MODIFY_ASK)
-        vnr_message_area_show_with_button(VNR_MESSAGE_AREA(window->msg_area),
-                                          FALSE,
-                                          _("Save modifications?\nThis will overwrite the image and may reduce its quality!"),
-                                          FALSE, GTK_STOCK_SAVE,
-                                          G_CALLBACK(save_image_cb));
-}
-
-/*************************************************************/
-/***** Private signal handlers *******************************/
-/*************************************************************/
-/* Modified version of eog's open_with_launch_application_cb */
-static void
-open_with_launch_application_cb (GtkAction *action, VnrWindow *window)
-{
-    GAppInfo *app;
-    GFile *file;
-    GList *files = NULL;
-
-    file = g_file_new_for_path ((gchar*)VNR_FILE(window->file_list->data)->path);
-
-    app = g_object_get_data (G_OBJECT (action), "app");
-    files = g_list_append (files, file);
-    g_app_info_launch (app,
-               files,
-               NULL, NULL);
-
-    g_object_unref (file);
-    g_list_free (files);
-}
-
-static gboolean
-leave_image_area_cb(GtkWidget * widget, GdkEventCrossing * ev, VnrWindow *window)
-{
-    fullscreen_unset_timeout (window);
-    return FALSE;
-}
-
-static gboolean
-fullscreen_motion_cb(GtkWidget * widget, GdkEventMotion * ev, VnrWindow *window)
-{
-    if(window->disable_autohide)
-        return FALSE;
-
-    /* Show the toolbar only when the mouse moves to the top
-     * of the UniImageView */
-    if (ev->y < 20 && !gtk_widget_get_visible (window->toolbar))
-        gtk_widget_show (GTK_WIDGET (window->toolbar));
-
-    if(window->cursor_is_hidden)
-        vnr_window_show_cursor(window);
-
-    fullscreen_set_timeout(window);
-    return FALSE;
-}
-
-/* Hides the toolbar */
-static gboolean
-fullscreen_timeout_cb (VnrWindow *window)
-{
-    fullscreen_unset_timeout (window);
-
-    if(window->disable_autohide)
-        return FALSE;
-
-    gtk_widget_hide (window->toolbar);
-    vnr_window_hide_cursor(window);
-    return FALSE;
-}
-
-static void
-spin_value_change_cb (GtkSpinButton *spinbutton, VnrWindow *window)
-{
-    int new_value = gtk_spin_button_get_value_as_int (spinbutton);
-
-    if(new_value != window->prefs->slideshow_timeout)
-        vnr_prefs_set_slideshow_timeout(window->prefs, new_value);
-
-    gtk_label_set_text (GTK_LABEL(window->fs_seconds_label),
-                        ngettext(" second", " seconds", new_value));
-    window->ss_timeout = new_value;
-    restart_slideshow(window);
-}
-
-static void
-toggle_show_next_cb (GtkToggleButton *togglebutton, VnrWindow *window)
-{
-    if(!window->slideshow)
-        return;
-
-    if(window->mode == VNR_WINDOW_MODE_FULLSCREEN)
-        start_slideshow(window);
-    else if(window->mode == VNR_WINDOW_MODE_SLIDESHOW)
-        stop_slideshow(window);
-}
-
-static void
-save_image_cb (GtkWidget *widget, VnrWindow *window)
-{
-    GError *error = NULL;
-    if(!window->cursor_is_hidden)
-        gdk_window_set_cursor(gtk_widget_get_window(GTK_WIDGET(window)), gdk_cursor_new(GDK_WATCH));
-    /* This makes the cursor show NOW */
-    gdk_flush();
-
-    if(window->prefs->behavior_modify == VNR_PREFS_MODIFY_ASK)
-        vnr_message_area_hide(VNR_MESSAGE_AREA(window->msg_area));
-
-    /* Store exiv2 metadata to cache, so we can restore it afterwards */
-    uni_read_exiv2_to_cache(VNR_FILE(window->file_list->data)->path);
-
-    if(g_strcmp0(window->writable_format_name, "jpeg" ) == 0)
-    {
-        gchar *quality;
-        quality = g_strdup_printf ("%i", window->prefs->jpeg_quality);
-
-        gdk_pixbuf_save (uni_image_view_get_pixbuf(UNI_IMAGE_VIEW(window->view)),
-                         VNR_FILE(window->file_list->data)->path, "jpeg",
-                         &error, "quality", quality, NULL);
-        g_free(quality);
-    }
-    else if(g_strcmp0(window->writable_format_name, "png" ) == 0)
-    {
-        gchar *compression;
-        compression = g_strdup_printf ("%i", window->prefs->png_compression);
-
-        gdk_pixbuf_save (uni_image_view_get_pixbuf(UNI_IMAGE_VIEW(window->view)),
-                         VNR_FILE(window->file_list->data)->path, "png",
-                         &error, "compression", compression, NULL);
-        g_free(compression);
-    }
-    else
-    {
-        gdk_pixbuf_save (uni_image_view_get_pixbuf(UNI_IMAGE_VIEW(window->view)),
-                         VNR_FILE(window->file_list->data)->path,
-                         window->writable_format_name, &error, NULL);
-    }
-    uni_write_exiv2_from_cache(VNR_FILE(window->file_list->data)->path);
-
-    if(!window->cursor_is_hidden)
-        gdk_window_set_cursor(gtk_widget_get_window(GTK_WIDGET(window)), gdk_cursor_new(GDK_LEFT_PTR));
-
-    if(error != NULL)
-    {
-        vnr_message_area_show(VNR_MESSAGE_AREA(window->msg_area), TRUE,
-                                               error->message, FALSE);
-        return;
-    }
-
-    if(window->prefs->reload_on_save)
-    {
-        vnr_window_open(window, FALSE);
-        return;
-    }
-
-    window->modifications = 0;
-
-    gtk_action_group_set_sensitive(window->action_save, FALSE);
-
-    if(window->prefs->behavior_modify != VNR_PREFS_MODIFY_ASK)
-        zoom_changed_cb(UNI_IMAGE_VIEW(window->view), window);
-
-    if(gtk_widget_get_visible(window->props_dlg))
-        vnr_properties_dialog_update(VNR_PROPERTIES_DIALOG(window->props_dlg));
-}
-
-static void
-vnr_window_main_menu_position (GtkMenu *menu, gint *x, gint *y, gboolean *push_in, gpointer user_data)
-{
-    VnrWindow *window = VNR_WINDOW(user_data);
-  GtkWidget *button = window->properties_button;
-    GdkWindow *gdk_window = gtk_widget_get_window(button);
-  GtkRequisition req = {0, 0};
-  GtkAllocation toolbar_allocation;
-  GtkAllocation button_allocation;
-
-    gdk_window_get_position(gdk_window, x, y);
-
-    // in maximuzed and fullscreen states gdk_window_get_position returns 0
-    if ( *x == 0 && gtk_widget_get_visible ( get_fs_controls(window)) ) {
-    GtkAllocation allocation;
-
-    gtk_widget_get_allocation(get_fs_controls(window), &allocation);
-        *x -= allocation.width;
-    }
-
-  gtk_widget_size_request(GTK_WIDGET(menu), &req);
-  gtk_widget_get_allocation(window->toolbar, &toolbar_allocation);
-  gtk_widget_get_allocation(button, &button_allocation);
-
-    *x += toolbar_allocation.width - req.width;
-    *y += button_allocation.height;
-}
-
-static void
-vnr_window_cmd_open_menu (GtkToggleAction *action, VnrWindow *window)
-{
-    if( !gtk_toggle_action_get_active (action)) {
-        return;
-    }
-    gtk_menu_popup(GTK_MENU(window->button_menu), NULL, NULL, vnr_window_main_menu_position, window, 0, gtk_get_current_event_time());
-    return;
-}
-
-static void
-vnr_window_cmd_main_menu_hidden (GtkWidget *widget, gpointer user_data)
-{
-    gtk_toggle_tool_button_set_active(GTK_TOGGLE_TOOL_BUTTON(VNR_WINDOW(user_data)->properties_button), FALSE);
-}
-
-static void
-leave_fs_cb (GtkButton *button, VnrWindow *window)
-{
-    vnr_window_unfullscreen (window);
-}
-
-static void
-window_realize_cb(GtkWidget *widget, gpointer user_data)
-{
-    g_signal_handlers_disconnect_by_func(widget, window_realize_cb, user_data);
-
-    if(!vnr_message_area_is_critical(VNR_MESSAGE_AREA(VNR_WINDOW(widget)->msg_area)))
-    {
-        if ( VNR_WINDOW(widget)->prefs->start_maximized ) {
-            vnr_window_open(VNR_WINDOW(widget), FALSE);
-        } 
-        else 
-        {
-            GdkScreen *screen;
-            GdkRectangle monitor;
-            screen = gtk_window_get_screen (GTK_WINDOW (widget));
-            gdk_screen_get_monitor_geometry (screen,
-                                             gdk_screen_get_monitor_at_window (screen,
-                                             gtk_widget_get_window (widget)),
-                                             &monitor);
-
-            VNR_WINDOW(widget)->max_width = monitor.width * 0.9 - 100;
-            VNR_WINDOW(widget)->max_height = monitor.height * 0.9 - 100;
-
-            vnr_window_open(VNR_WINDOW(widget), TRUE);
-        }
-        if ( VNR_WINDOW(widget)->prefs->start_slideshow && VNR_WINDOW(widget)->file_list != NULL ) {
-            vnr_window_fullscreen(VNR_WINDOW(widget));
-            VNR_WINDOW(widget)->mode = VNR_WINDOW_MODE_NORMAL;
-            allow_slideshow(VNR_WINDOW(widget));
-            start_slideshow(VNR_WINDOW(widget));
-        } else if ( VNR_WINDOW(widget)->prefs->start_fullscreen && VNR_WINDOW(widget)->file_list != NULL ) {
-            vnr_window_fullscreen(VNR_WINDOW(widget));
-        }
-    }
-}
-
-static gboolean
-window_change_state_cb (GtkWidget * widget, GdkEventWindowState * event, gpointer user_data)
-{
-    if ( event->changed_mask & GDK_WINDOW_STATE_MAXIMIZED ) {
-        /* Detect maximized state only */
-        if ( event->new_window_state & GDK_WINDOW_STATE_MAXIMIZED  ) {
-            VNR_WINDOW(widget)->prefs->start_maximized = TRUE;
-        } else {
-            VNR_WINDOW(widget)->prefs->start_maximized = FALSE;
-        }
-        vnr_prefs_save(VNR_WINDOW(widget)->prefs);
-    }
+    gtk_window_close (GTK_WINDOW (widget));
     return TRUE;
 }
 
-
-static void
-window_destroy_cb (GtkWidget *widget, gpointer user_data)
+void
+vnr_close_on_escape (GtkWidget *window)
 {
-    vnr_window_save_accel_map();
-    vnr_prefs_save(VNR_WINDOW(widget)->prefs);
-    gtk_main_quit();
+    GtkEventController *controller = gtk_shortcut_controller_new ();
+
+    gtk_shortcut_controller_add_shortcut (
+        GTK_SHORTCUT_CONTROLLER (controller),
+        gtk_shortcut_new (gtk_keyval_trigger_new (GDK_KEY_Escape, 0),
+                          gtk_callback_action_new (escape_cb, NULL, NULL)));
+    gtk_widget_add_controller (window, controller);
 }
 
-static void
-zoom_changed_cb (UniImageView *view, VnrWindow *window)
-{
-    gint position, total;
-    char *buf = NULL;
+/*************************************************************/
+/***** Keeping the interface up to date **********************/
+/*************************************************************/
 
-    /* Change the info, only if there is an image
-     * (vnr_window_close isn't called on the current image) */
-    if(gtk_action_group_get_sensitive (window->actions_image))
+static void
+update_actions (VnrWindow *window)
+{
+    static const char * const image_actions[] = {
+        "delete", "properties", "reload", "zoom-in", "zoom-out", "zoom-normal", "zoom-fit",
+    };
+    static const char * const static_image_actions[] = {
+        "rotate-cw", "rotate-ccw", "flip-vertical", "flip-horizontal", "crop",
+    };
+    static const char * const collection_actions[] = {
+        "previous", "next", "first", "last", "slideshow",
+    };
+    gboolean has_image = window->image && !window->image->error;
+    gboolean is_static = has_image && window->image->pixbuf;
+    gboolean has_collection = window->files->len > 1;
+
+    for (guint i = 0; i < G_N_ELEMENTS (image_actions); i++)
+        set_action_enabled (window, image_actions[i], has_image);
+    for (guint i = 0; i < G_N_ELEMENTS (static_image_actions); i++)
+        set_action_enabled (window, static_image_actions[i], is_static && !window->saving);
+    for (guint i = 0; i < G_N_ELEMENTS (collection_actions); i++)
+        set_action_enabled (window, collection_actions[i], has_collection);
+    set_action_enabled (window, "fullscreen", has_image || window->mode != MODE_NORMAL);
+    set_action_enabled (window, "save", has_image && !window->saving && window->format
+                                        && vnr_image_is_modified (window->image));
+}
+
+/* The number of the image on the screen. The index is already ahead of it while
+ * the next image is loading. */
+static guint
+get_position (VnrWindow *window)
+{
+    for (guint i = window->index; i < window->files->len + window->index; i++)
     {
-        get_position_of_element_in_list(window->file_list, &position, &total);
-        buf = g_strdup_printf ("%s%s - %i/%i - %ix%i - %i%%", (window->modifications)?"*":"",
-                               VNR_FILE(window->file_list->data)->display_name,
-                               position, total,
-                               window->current_image_width, window->current_image_height,
-                               (int)(view->zoom*100.));
+        VnrFile *file = g_ptr_array_index (window->files, i % window->files->len);
 
-        gtk_window_set_title (GTK_WINDOW(window), buf);
-
-        gint context_id = gtk_statusbar_get_context_id(GTK_STATUSBAR(window->statusbar), "statusbar");
-        gtk_statusbar_pop (GTK_STATUSBAR(window->statusbar), GPOINTER_TO_INT(context_id));
-        gtk_statusbar_push(GTK_STATUSBAR(window->statusbar), GPOINTER_TO_INT(context_id), buf);
-
-        g_free(buf);
+        if (g_str_equal (file->path, window->image->path))
+            return i % window->files->len + 1;
     }
+    return window->index + 1;
 }
 
-
-static void
-window_drag_begin_cb (GtkWidget *widget,
-              GdkDragContext *drag_context,
-              GtkSelectionData *data,
-              guint info,
-              guint time,
-              gpointer user_data)
+/* The title, the status bar and the navigator button. Runs shortly after a
+ * change, because changes often happen during size allocation. */
+static gboolean
+update_view_info (gpointer data)
 {
-    gchar *uris[2];
+    VnrWindow *window = data;
+    GdkTexture *texture = uni_image_view_get_texture (get_view (window));
 
-    uris[0] = g_filename_to_uri((gchar*)VNR_FILE(VNR_WINDOW(user_data)->file_list->data)->path, NULL, NULL);
-    uris[1] = NULL;
+    window->update_source = 0;
 
-    gtk_selection_data_set_uris (data, uris);
-
-    g_free(uris[0]);
-}
-
-static void
-file_open_dialog_response_cb (GtkWidget *dialog,
-                              gint response_id,
-                              VnrWindow *window)
-{
-    if (response_id == GTK_RESPONSE_ACCEPT)
+    if (window->image && texture)
     {
-        GSList *uri_list = gtk_file_chooser_get_filenames (GTK_FILE_CHOOSER (dialog));
-        g_return_if_fail(uri_list != NULL);
-        vnr_window_open_from_list(window, uri_list);
-        g_slist_free_full(uri_list, g_free);
+        guint number = get_position (window);
+        char *name = g_filename_display_basename (window->image->path);
+        char *text = g_strdup_printf ("%s%s - %i/%i - %ix%i - %i%%",
+                                      vnr_image_is_modified (window->image) ? "*" : "",
+                                      name, number, window->files->len,
+                                      gdk_texture_get_width (texture),
+                                      gdk_texture_get_height (texture),
+                                      (int) (uni_image_view_get_zoom (get_view (window)) * 100));
+
+        gtk_window_set_title (GTK_WINDOW (window), text);
+        gtk_label_set_text (GTK_LABEL (window->statusbar), text);
+        if (window->fs_filename)
+        {
+            char *position = g_strdup_printf ("%s - %i/%i", name, number,
+                                              window->files->len);
+
+            gtk_label_set_text (GTK_LABEL (window->fs_filename), position);
+            g_free (position);
+        }
+        g_free (text);
+        g_free (name);
+    }
+    else
+    {
+        gtk_window_set_title (GTK_WINDOW (window), "Viewnior");
+        gtk_label_set_text (GTK_LABEL (window->statusbar), NULL);
+        if (window->fs_filename)
+            gtk_label_set_text (GTK_LABEL (window->fs_filename), NULL);
     }
 
-    gtk_widget_destroy (dialog);
+    gtk_widget_set_visible (window->nav_button,
+                            texture && vnr_prefs_get ()->show_scrollbar
+                            && !uni_image_view_fits (get_view (window)));
+    return G_SOURCE_REMOVE;
 }
 
 static void
-vnr_window_cmd_preferences(GtkAction *action, gpointer user_data)
+queue_update (VnrWindow *window)
 {
-    vnr_prefs_show_dialog(VNR_WINDOW(user_data)->prefs);
+    if (!window->update_source)
+        window->update_source = g_idle_add_full (GDK_PRIORITY_REDRAW - 5, update_view_info,
+                                                 window, NULL);
 }
-
-static void
-vnr_window_cmd_flip_horizontal(GtkAction *action, VnrWindow *window)
-{
-    if ( !gtk_action_group_get_sensitive(window->actions_static_image) )
-        return;
-
-    flip_pixbuf(window, TRUE);
-}
-
-static void
-vnr_window_cmd_flip_vertical(GtkAction *action, VnrWindow *window)
-{
-    if ( !gtk_action_group_get_sensitive(window->actions_static_image) )
-        return;
-
-    flip_pixbuf(window, FALSE);
-}
-
-static void
-vnr_window_cmd_rotate_cw(GtkAction *action, gpointer user_data)
-{
-    rotate_pixbuf(VNR_WINDOW(user_data), GDK_PIXBUF_ROTATE_CLOCKWISE);
-}
-
-static void
-vnr_window_cmd_rotate_ccw(GtkAction *action, gpointer user_data)
-{
-    rotate_pixbuf(VNR_WINDOW(user_data), GDK_PIXBUF_ROTATE_COUNTERCLOCKWISE);
-}
-
-static void
-vnr_window_cmd_zoom_in (GtkAction *action, gpointer user_data)
-{
-    uni_image_view_zoom_in(UNI_IMAGE_VIEW(VNR_WINDOW(user_data)->view));
-}
-
-static void
-vnr_window_cmd_zoom_out (GtkAction *action, gpointer user_data)
-{
-    uni_image_view_zoom_out(UNI_IMAGE_VIEW(VNR_WINDOW(user_data)->view));
-}
-
-static void
-vnr_window_cmd_normal_size (GtkAction *action, gpointer user_data)
-{
-    uni_image_view_set_zoom(UNI_IMAGE_VIEW(VNR_WINDOW(user_data)->view), 1);
-    uni_image_view_set_fitting(UNI_IMAGE_VIEW(VNR_WINDOW(user_data)->view), UNI_FITTING_NONE);
-}
-
-static void
-vnr_window_cmd_fit (GtkAction *action, gpointer user_data)
-{
-    uni_image_view_set_fitting(UNI_IMAGE_VIEW(VNR_WINDOW(user_data)->view), UNI_FITTING_FULL);
-}
-
-static void
-vnr_window_cmd_next (GtkAction *action, gpointer user_data)
-{
-    vnr_window_next(VNR_WINDOW(user_data), TRUE);
-}
-
-static void
-vnr_window_cmd_first (GtkAction *action, gpointer user_data)
-{
-    vnr_window_first(VNR_WINDOW(user_data));
-}
-
-static void
-vnr_window_cmd_last (GtkAction *action, gpointer user_data)
-{
-    vnr_window_last(VNR_WINDOW(user_data));
-}
-
-static void
-vnr_window_cmd_prev (GtkAction *action, gpointer user_data)
-{
-    vnr_window_prev(VNR_WINDOW(user_data));
-}
-
-static void
-vnr_window_cmd_resize (GtkToggleAction *action, VnrWindow *window)
-{
-    if ( action != NULL && !gtk_toggle_action_get_active(action) ) {
-        window->prefs->auto_resize = FALSE;
-        return;
-    }
-
-    gint img_h, img_w;          /* Width and Height of the pixbuf */
-
-    img_w = window->current_image_width;
-    img_h = window->current_image_height;
-
-    if ( img_w == 0 || img_h == 0 )
-        return;
-
-    window->prefs->auto_resize = TRUE;
-
-    vnr_tools_fit_to_size (&img_w, &img_h, window->max_width, window->max_height);
-    gtk_window_resize (GTK_WINDOW (window), img_w, img_h + get_top_widgets_height(window));
-}
-
-static void
-vnr_window_cmd_properties (GtkAction *action, VnrWindow *window)
-{
-    vnr_properties_dialog_show(VNR_PROPERTIES_DIALOG (window->props_dlg));
-}
-
-static void
-vnr_window_cmd_reload (GtkAction *action, VnrWindow *window)
-{
-    vnr_window_open(window, FALSE);
-}
-
 
 static gboolean
-file_size_is_small(char *filename) {
+is_cursor_hidden (VnrWindow *window)
+{
+    return window->mode != MODE_NORMAL && !window->autohide_source
+           && !gtk_widget_get_visible (window->toolbar);
+}
 
-    struct stat st;
-    int four_mb = 4 * 1024 * 1024;
+static gboolean
+show_busy_cursor (gpointer data)
+{
+    VnrWindow *window = data;
 
-    if(filename != NULL && stat(filename, &st) == 0) {
-        return st.st_size < four_mb;
-    }
-    return FALSE;
+    window->busy_source = 0;
+    if (!is_cursor_hidden (window))
+        gtk_widget_set_cursor_from_name (GTK_WIDGET (window), "progress");
+    return G_SOURCE_REMOVE;
 }
 
 static void
-update_preview_cb(GtkFileChooser *file_chooser, gpointer data)
+set_busy (VnrWindow *window, gboolean busy)
 {
-    GtkWidget *preview = GTK_WIDGET(data);
-    char *filename = gtk_file_chooser_get_preview_filename(file_chooser);
-    gboolean has_preview = FALSE;
-
-    if(file_size_is_small(filename)) {
-        GdkPixbuf *pixbuf = gdk_pixbuf_new_from_file_at_size(filename, 256, 256, NULL);
-        has_preview = pixbuf != NULL;
-
-        gtk_image_set_from_pixbuf(GTK_IMAGE(preview), pixbuf);
-        if(pixbuf) {
-            g_object_unref(pixbuf);
-        }
-    }
-    gtk_file_chooser_set_preview_widget_active(file_chooser, has_preview);
-    if(filename != NULL) {
-        g_free(filename);
-    }
+    g_clear_handle_id (&window->busy_source, g_source_remove);
+    if (busy)
+        window->busy_source = g_timeout_add (BUSY_TIMEOUT, show_busy_cursor, window);
+    else
+        gtk_widget_set_cursor (GTK_WIDGET (window), NULL);
 }
 
 static void
-vnr_window_cmd_open(GtkAction *action, VnrWindow *window)
+update_background (VnrWindow *window)
 {
-    GtkWidget *dialog;
-    GtkWidget *preview;
-    GtkFileFilter *img_filter;
-    GtkFileFilter *all_filter;
+    const GdkRGBA black = { 0, 0, 0, 1 }, dark = { 0.133, 0.133, 0.133, 1 };
 
-    dialog = gtk_file_chooser_dialog_new (_("Open Image"),
-                          GTK_WINDOW(window),
-                          GTK_FILE_CHOOSER_ACTION_OPEN,
-                          GTK_STOCK_CANCEL, GTK_RESPONSE_CANCEL,
-                          GTK_STOCK_OPEN, GTK_RESPONSE_ACCEPT,
-                          NULL);
+    if (window->mode != MODE_NORMAL)
+        uni_image_view_set_background (get_view (window), &black);
+    else
+        uni_image_view_set_background (get_view (window),
+                                       vnr_prefs_get ()->dark_background ? &dark : NULL);
+}
 
-    img_filter = gtk_file_filter_new ();
-    g_assert (img_filter != NULL);
-    gtk_file_filter_add_pixbuf_formats (img_filter);
-    gtk_file_filter_add_mime_type (img_filter, "image/vnd.microsoft.icon");
-    gtk_file_filter_set_name (img_filter, _("All Images"));
-    gtk_file_chooser_add_filter (GTK_FILE_CHOOSER(dialog), img_filter);
+static void
+update_properties (VnrWindow *window)
+{
+    if (window->properties && gtk_widget_get_visible (window->properties))
+        vnr_properties_dialog_update (VNR_PROPERTIES_DIALOG (window->properties),
+                                      window->image);
+}
 
-    all_filter = gtk_file_filter_new ();
-    g_assert(all_filter != NULL);
-    gtk_file_filter_add_pattern (all_filter, "*");
-    gtk_file_filter_set_name (all_filter, _("All Files"));
-    gtk_file_chooser_add_filter (GTK_FILE_CHOOSER(dialog), all_filter);
+/* Shows and hides the bars, depending on the mode and the preferences */
+static void
+update_bars (VnrWindow *window)
+{
+    VnrPrefs *prefs = vnr_prefs_get ();
+    gboolean normal = window->mode == MODE_NORMAL;
+    gboolean menu_bar = normal && prefs->show_menu_bar;
 
-    gtk_window_set_modal (GTK_WINDOW(dialog), FALSE);
-    gtk_file_chooser_set_select_multiple(GTK_FILE_CHOOSER(dialog), TRUE);
-
-    gtk_file_chooser_set_filter (GTK_FILE_CHOOSER(dialog), img_filter);
-
-    preview = gtk_image_new();
-    gtk_file_chooser_set_preview_widget(GTK_FILE_CHOOSER(dialog), preview);
-    g_signal_connect(GTK_FILE_CHOOSER(dialog), "update-preview",
-                     G_CALLBACK(update_preview_cb), preview);
-
-    if(window->file_list != NULL)
+    if (menu_bar && !window->menu_bar)
     {
-        gchar *dirname = g_path_get_dirname (VNR_FILE(window->file_list->data)->path);
-        gtk_file_chooser_set_current_folder (GTK_FILE_CHOOSER(dialog), dirname);
-        g_free(dirname);
+        GtkBuilder *builder = gtk_builder_new_from_resource (RESOURCE_PATH "/menus.ui");
+        GObject *model = gtk_builder_get_object (builder, "menu-bar");
+
+        window->menu_bar = gtk_popover_menu_bar_new_from_model (G_MENU_MODEL (model));
+        g_object_set_data (G_OBJECT (window->menu_bar), "open-with",
+                           gtk_builder_get_object (builder, "open-with-1"));
+        gtk_box_prepend (GTK_BOX (window->layout), window->menu_bar);
+        g_object_unref (builder);
+        update_open_with (window);
     }
+    if (window->menu_bar)
+        gtk_widget_set_visible (window->menu_bar, menu_bar);
+    gtk_widget_set_visible (window->menu_button, !menu_bar);
 
-    g_signal_connect (dialog, "response",
-                      G_CALLBACK (file_open_dialog_response_cb),
-                      window);
-
-    gtk_widget_show_all (GTK_WIDGET(dialog));
-
-    /* This only works when here. */
-    gtk_file_chooser_set_show_hidden (GTK_FILE_CHOOSER(dialog), window->prefs->show_hidden);
-}
-
-static void
-vnr_window_cmd_open_dir(GtkAction *action, VnrWindow *window)
-{
-    GtkWidget *dialog;
-    dialog = gtk_file_chooser_dialog_new (_("Open Folder"),
-                          GTK_WINDOW(window),
-                          GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER,
-                          GTK_STOCK_CANCEL, GTK_RESPONSE_CANCEL,
-                          GTK_STOCK_OPEN, GTK_RESPONSE_ACCEPT,
-                          NULL);
-
-    gtk_window_set_modal (GTK_WINDOW(dialog), FALSE);
-    gtk_file_chooser_set_select_multiple(GTK_FILE_CHOOSER(dialog), TRUE);
-
-    if(window->file_list != NULL)
+    /* The fullscreen toolbar floats, so that the image doesn't move */
+    if (window->toolbar_floating == normal)
     {
-        gchar *dirname = g_path_get_dirname (VNR_FILE(window->file_list->data)->path);
-        gtk_file_chooser_set_current_folder (GTK_FILE_CHOOSER(dialog), dirname);
-        g_free(dirname);
-    }
-
-    g_signal_connect (dialog, "response",
-                      G_CALLBACK (file_open_dialog_response_cb),
-                      window);
-
-    gtk_widget_show_all (GTK_WIDGET(dialog));
-
-    /* This only works when here. */
-    gtk_file_chooser_set_show_hidden (GTK_FILE_CHOOSER(dialog), window->prefs->show_hidden);
-}
-
-static void
-vnr_window_cmd_about (GtkAction *action, VnrWindow *window)
-{
-    static const char *authors[] = {
-        "Programming & icon design",
-        "\tSiyan Panayotov <contact@siyanpanayotov.com>",
-        "\nRefer to source code from GtkImageView",
-        NULL
-    };
-
-    char *license =
-          ("Viewnior is free software: you can redistribute it and/or modify "
-           "it under the terms of the GNU General Public License as published by "
-           "the Free Software Foundation, either version 3 of the License, or "
-           "(at your option) any later version.\n\n"
-           "Viewnior is distributed in the hope that it will be useful, "
-           "but WITHOUT ANY WARRANTY; without even the implied warranty of "
-           "MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the "
-           "GNU General Public License for more details.\n\n"
-           "You should have received a copy of the GNU General Public License "
-           "along with Viewnior.  If not, see <http://www.gnu.org/licenses/>.\n");
-
-    gtk_show_about_dialog (GTK_WINDOW (window),
-                   "program-name", "Viewnior",
-                   "version", VERSION,
-                   "copyright", "Copyright \xc2\xa9 2009-2018 Siyan Panayotov <contact@siyanpanayotov.com>",
-                   "comments",_("Elegant Image Viewer"),
-                   "authors", authors,
-                   "logo-icon-name", "viewnior",
-                   "wrap-license", TRUE,
-                   "license", license,
-                   "website", "http://siyanpanayotov.com/project/viewnior/",
-                   "translator-credits", _( "translator-credits" ),
-                   NULL);
-}
-
-static void
-vnr_set_wallpaper(GtkAction *action, VnrWindow *win)
-{
-    pid_t pid;
-
-    pid = fork();
-
-    if ( pid == 0 ) {
-        gchar * tmp;
-
-        VnrPrefsDesktop desktop_environment = win->prefs->desktop;
-
-        if (desktop_environment == VNR_PREFS_DESKTOP_AUTO)
+        g_object_ref (window->toolbar);
+        if (normal)
         {
-            desktop_environment = uni_detect_desktop_environment();
-        }
-
-        switch(desktop_environment) {
-            case VNR_PREFS_DESKTOP_GNOME2:
-                execlp("gconftool-2", "gconftool-2",
-                        "--set", "/desktop/gnome/background/picture_filename",
-                        "--type", "string",
-                        VNR_FILE(win->file_list->data)->path,
-                        NULL);
-                break;
-            case VNR_PREFS_DESKTOP_MATE:
-                execlp("gsettings", "gsettings",
-                        "set", "org.mate.background",
-                        "picture-filename", VNR_FILE(win->file_list->data)->path,
-                        NULL);
-                break;
-            case VNR_PREFS_DESKTOP_GNOME3:
-                tmp = g_strdup_printf("file://%s", VNR_FILE(win->file_list->data)->path);
-                execlp("gsettings", "gsettings",
-                        "set", "org.gnome.desktop.background",
-                        "picture-uri", tmp,
-                        NULL);
-                break;
-            case VNR_PREFS_DESKTOP_XFCE:
-                tmp = g_strdup_printf("/backdrop/screen%d/monitor0/workspace0/last-image",
-                                        gdk_screen_get_number(gtk_widget_get_screen(GTK_WIDGET(win))));
-                execlp("xfconf-query", "xfconf-query",
-                        "-c", "xfce4-desktop",
-                        "-p", tmp,
-                        "--type", "string",
-                        "--set",
-                        VNR_FILE(win->file_list->data)->path,
-                        NULL);
-                break;
-            case VNR_PREFS_DESKTOP_LXDE:
-                execlp("pcmanfm", "pcmanfm",
-                        "--set-wallpaper",
-                        VNR_FILE(win->file_list->data)->path,
-                        NULL);
-                break;
-            case VNR_PREFS_DESKTOP_PUPPY:
-                execlp("set_bg", "set_bg",
-                        VNR_FILE(win->file_list->data)->path,
-                        NULL);
-                break;
-            case VNR_PREFS_DESKTOP_FLUXBOX:
-                execlp("fbsetbg", "fbsetbg",
-                        "-f", VNR_FILE(win->file_list->data)->path,
-                        NULL);
-                break;
-            case VNR_PREFS_DESKTOP_NITROGEN:
-                execlp("nitrogen", "nitrogen",
-                        "--set-zoom-fill", "--save",
-                        VNR_FILE(win->file_list->data)->path,
-                        NULL);
-                break;
-            case VNR_PREFS_DESKTOP_CINNAMON:
-                tmp = g_strdup_printf("file://%s", VNR_FILE(win->file_list->data)->path);
-                execlp("gsettings", "gsettings",
-                        "set", "org.cinnamon.desktop.background",
-                        "picture-uri", tmp,
-                        NULL);
-                break;
-            default:
-                _exit(0);
-        }
-    } else {
-        wait(NULL);
-    }
-}
-
-static void
-vnr_window_cmd_fullscreen (GtkAction *action, VnrWindow *window)
-{
-    gboolean fullscreen = gtk_toggle_action_get_active (GTK_TOGGLE_ACTION (action));
-
-    if (fullscreen)
-        vnr_window_fullscreen (window);
-    else
-        vnr_window_unfullscreen (window);
-}
-
-static void
-vnr_window_cmd_menu_bar (GtkAction *action, VnrWindow *window)
-{
-    gboolean show = gtk_toggle_action_get_active (GTK_TOGGLE_ACTION (action));
-    vnr_prefs_set_show_menu_bar(window->prefs, show);
-
-    if (window->mode != VNR_WINDOW_MODE_NORMAL)
-       return;
-
-
-    if (show)
-    {
-        gtk_widget_show (window->menu_bar);
-        gtk_widget_hide (window->properties_button);
-    }
-    else
-    {
-        gtk_widget_hide (window->menu_bar);
-        gtk_widget_show (window->properties_button);
-    }
-}
-
-static void
-vnr_window_cmd_toolbar (GtkAction *action, VnrWindow *window)
-{
-    gboolean show = gtk_toggle_action_get_active (GTK_TOGGLE_ACTION (action));
-    vnr_prefs_set_show_toolbar(window->prefs, show);
-
-    if (show)
-        gtk_widget_show (window->toolbar);
-    else
-        gtk_widget_hide (window->toolbar);
-}
-
-static void
-vnr_window_cmd_scrollbar (GtkAction *action, VnrWindow *window)
-{
-    gboolean show = gtk_toggle_action_get_active (GTK_TOGGLE_ACTION (action));
-    vnr_prefs_set_show_scrollbar (window->prefs, show);
-    uni_scroll_win_set_show_scrollbar (UNI_SCROLL_WIN (window->scroll_view), show);
-}
-
-static void
-vnr_window_cmd_statusbar (GtkAction *action, VnrWindow *window)
-{
-    gboolean show = gtk_toggle_action_get_active (GTK_TOGGLE_ACTION (action));
-    vnr_prefs_set_show_statusbar(window->prefs, show);
-
-    if (show)
-        gtk_widget_show (window->statusbar);
-    else
-        gtk_widget_hide (window->statusbar);
-}
-
-static void
-vnr_window_cmd_slideshow (GtkAction *action, VnrWindow *window)
-{
-    g_assert(window != NULL && VNR_IS_WINDOW(window));
-
-    if(!window->slideshow)
-        return;
-
-    gboolean slideshow;
-
-    slideshow = gtk_toggle_action_get_active (GTK_TOGGLE_ACTION (action));
-
-    if (slideshow && window->mode != VNR_WINDOW_MODE_SLIDESHOW)
-    {
-        /* ! Uncomment to force Fullscreen along with Slideshow */
-        if(window->mode == VNR_WINDOW_MODE_NORMAL)
-        {
-            vnr_window_fullscreen (window);
-        }
-        start_slideshow(window);
-    }
-    else if(window->mode == VNR_WINDOW_MODE_SLIDESHOW)
-    {
-        /* ! Uncomment to force Fullscreen along with Slideshow */
-        vnr_window_unfullscreen (window);
-        stop_slideshow(window);
-    }
-}
-
-static void
-vnr_window_cmd_delete(GtkAction *action, VnrWindow *window)
-{
-    GtkWidget *dlg = NULL;
-    const gchar *file_path;
-    gchar *markup, *prompt, *warning;
-    gboolean restart_slideshow = FALSE;
-    gboolean restart_autohide_timeout = FALSE;
-    gboolean cursor_was_hidden = FALSE;
-
-    /* Used to get rid of the "may be used uninitialised" warning */
-    markup = prompt = warning = NULL;
-
-    if(window->mode == VNR_WINDOW_MODE_SLIDESHOW)
-    {
-       stop_slideshow(window);
-       restart_slideshow = TRUE;
-    }
-
-    if(window->cursor_is_hidden)
-    {
-        cursor_was_hidden = TRUE;
-        vnr_window_show_cursor(window);
-    }
-    window->disable_autohide = TRUE;
-
-    if(window->fs_source != NULL)
-        restart_autohide_timeout = TRUE;
-
-    g_return_if_fail (window->file_list != NULL);
-
-    file_path = VNR_FILE(window->file_list->data)->path;
-
-    if(window->prefs->confirm_delete)
-    {
-        warning = _("If you delete an item, it will be permanently lost.");
-
-        /* I18N: The '%s' is replaced with the name of the file to be deleted. */
-        prompt = g_strdup_printf (_("Are you sure you want to\n"
-                                    "permanently delete \"%s\"?"),
-                                  VNR_FILE(window->file_list->data)->display_name);
-        markup = g_markup_printf_escaped ("<span weight=\"bold\" size=\"larger\">%s</span>\n\n%s",
-                                          prompt, warning);
-
-
-        dlg = gtk_message_dialog_new(GTK_WINDOW(window),
-                                     GTK_DIALOG_MODAL,
-                                     GTK_MESSAGE_WARNING,
-                                     GTK_BUTTONS_NONE,
-                                     NULL);
-
-        gtk_message_dialog_set_markup (GTK_MESSAGE_DIALOG (dlg),
-                                       markup);
-
-        gtk_dialog_add_buttons (GTK_DIALOG (dlg),
-                                GTK_STOCK_CANCEL, GTK_RESPONSE_CANCEL,
-                                GTK_STOCK_DELETE, GTK_RESPONSE_YES,
-                                NULL);
-    }
-
-    if(!window->prefs->confirm_delete || gtk_dialog_run(GTK_DIALOG(dlg)) == GTK_RESPONSE_YES )
-    {
-        GFile *file;
-        GError *error = NULL;
-
-        file = g_file_new_for_path(file_path);
-        g_file_delete(file, NULL, &error);
-
-        if( error != NULL )
-        {
-            vnr_message_area_show(VNR_MESSAGE_AREA (window->msg_area), TRUE,
-                                   error->message, FALSE);
-            restart_slideshow = FALSE;
+            gtk_overlay_remove_overlay (GTK_OVERLAY (window->overlay), window->toolbar);
+            gtk_box_insert_child_after (GTK_BOX (window->layout), window->toolbar,
+                                        window->menu_bar);
+            gtk_widget_remove_css_class (window->toolbar, "floating");
         }
         else
         {
-            GList *next;
-
-            next = g_list_next(window->file_list);
-            if(next == NULL)
-                next = g_list_first(window->file_list);
-
-            if(g_list_length(g_list_first(window->file_list)) != 1)
-                window->file_list = g_list_delete_link (window->file_list, window->file_list);
-            else
-            {
-                g_list_free(window->file_list);
-                next = NULL;
-            }
-
-            if(next == NULL)
-            {
-                vnr_window_close(window);
-                gtk_action_group_set_sensitive(window->actions_collection, FALSE);
-                deny_slideshow(window);
-                vnr_window_set_list(window, NULL, FALSE);
-                vnr_message_area_show(VNR_MESSAGE_AREA (window->msg_area), TRUE,
-                                      _("The given locations contain no images."),
-                                      TRUE);
-                restart_slideshow = FALSE;
-
-
-                if(gtk_widget_get_visible(window->props_dlg))
-                    vnr_properties_dialog_clear(VNR_PROPERTIES_DIALOG(window->props_dlg));
-            }
-            else
-            {
-                vnr_window_set_list(window, next, FALSE);
-                if(window->prefs->confirm_delete && !window->cursor_is_hidden)
-                    gdk_window_set_cursor(gtk_widget_get_window(GTK_WIDGET(dlg)),
-                                          gdk_cursor_new(GDK_WATCH));
-
-                gdk_flush();
-
-                vnr_window_close(window);
-                vnr_window_open(window, FALSE);
-                if(window->prefs->confirm_delete && !window->cursor_is_hidden)
-                    gdk_window_set_cursor(gtk_widget_get_window(GTK_WIDGET(dlg)),
-                                          gdk_cursor_new(GDK_LEFT_PTR));
-            }
+            gtk_box_remove (GTK_BOX (window->layout), window->toolbar);
+            gtk_overlay_add_overlay (GTK_OVERLAY (window->overlay), window->toolbar);
+            gtk_widget_add_css_class (window->toolbar, "floating");
         }
+        g_object_unref (window->toolbar);
+        window->toolbar_floating = !normal;
     }
+    gtk_widget_set_visible (window->toolbar, normal && prefs->show_toolbar);
+    gtk_widget_set_visible (window->statusbar, normal && prefs->show_statusbar);
+    if (window->fs_controls)
+        gtk_widget_set_visible (window->fs_controls, !normal);
 
-    window->disable_autohide = FALSE;
-
-    if(restart_slideshow)
-       start_slideshow(window);
-    if(cursor_was_hidden)
-        vnr_window_hide_cursor(window);
-    if(restart_autohide_timeout)
-        fullscreen_set_timeout(window);
-
-    if(window->prefs->confirm_delete)
-    {
-        g_free(prompt);
-        g_free(markup);
-        gtk_widget_destroy( dlg );
-    }
+    gtk_scrolled_window_set_policy (GTK_SCROLLED_WINDOW (window->scrolled),
+        prefs->show_scrollbar ? GTK_POLICY_AUTOMATIC : GTK_POLICY_EXTERNAL,
+        prefs->show_scrollbar ? GTK_POLICY_AUTOMATIC : GTK_POLICY_EXTERNAL);
+    queue_update (window);
 }
 
 static void
-vnr_window_cmd_crop(GtkAction *action, VnrWindow *window)
+apply_preferences (VnrWindow *window)
 {
-    VnrCrop *crop;
+    VnrPrefs *prefs = vnr_prefs_get ();
 
-    if ( !gtk_action_group_get_sensitive(window->actions_static_image) )
-        return;
+    set_action_state (window, "menu-bar", prefs->show_menu_bar);
+    set_action_state (window, "toolbar", prefs->show_toolbar);
+    set_action_state (window, "scrollbar", prefs->show_scrollbar);
+    set_action_state (window, "statusbar", prefs->show_statusbar);
+    set_action_state (window, "auto-resize", prefs->auto_resize);
 
-    crop = (VnrCrop*) vnr_crop_new (window);
-
-    if(! vnr_crop_run(crop))
-    {
-        g_object_unref(crop);
-        return;
-    }
-
-    GdkPixbuf *cropped;
-    GdkPixbuf *original;
-
-    original = uni_image_view_get_pixbuf(UNI_IMAGE_VIEW(window->view));
-
-    cropped = gdk_pixbuf_new (gdk_pixbuf_get_colorspace (original),
-                               gdk_pixbuf_get_has_alpha (original),
-                               gdk_pixbuf_get_bits_per_sample (original),
-                               crop->area.width, crop->area.height);
-
-    gdk_pixbuf_copy_area((const GdkPixbuf*)original, crop->area.x, crop->area.y,
-                         crop->area.width, crop->area.height, cropped, 0, 0);
-
-    uni_anim_view_set_static(UNI_ANIM_VIEW(window->view), cropped);
-
-    g_object_unref(cropped);
-
-    window->modifications |= 8;
-
-    window->current_image_width = crop->area.width;
-    window->current_image_height = crop->area.height;
-
-    gtk_action_group_set_sensitive(window->action_save, TRUE);
-
-    if(window->writable_format_name == NULL)
-        vnr_message_area_show(VNR_MESSAGE_AREA(window->msg_area),
-                              TRUE,
-                              _("Image modifications cannot be saved.\nWriting in this format is not supported."),
-                              FALSE);
-    else if(window->prefs->behavior_modify == VNR_PREFS_MODIFY_SAVE)
-        save_image_cb(NULL, window);
-    else if(window->prefs->behavior_modify == VNR_PREFS_MODIFY_ASK)
-        vnr_message_area_show_with_button(VNR_MESSAGE_AREA(window->msg_area),
-                                          FALSE,
-                                          _("Save modifications?\nThis will overwrite the image and may reduce its quality!"),
-                                          FALSE, GTK_STOCK_SAVE,
-                                          G_CALLBACK(save_image_cb));
-
-    g_object_unref(crop);
+    uni_image_view_set_smooth (get_view (window), prefs->smooth_images);
+    update_background (window);
+    if (window->fs_timeout)
+        gtk_spin_button_set_value (GTK_SPIN_BUTTON (window->fs_timeout),
+                                   prefs->slideshow_timeout);
 }
 
-static const GtkActionEntry action_entries_window[] = {
-    { "File",  NULL, N_("_File") },
-    { "Edit",  NULL, N_("_Edit") },
-    { "View",  NULL, N_("_View") },
-    { "Image",  NULL, N_("_Image") },
-    { "Go",    NULL, N_("_Go") },
-    { "Help",  NULL, N_("_Help") },
-
-    { "FileOpen", GTK_STOCK_FILE, N_("Open _Image..."), "<control>O",
-      N_("Open an Image"),
-      G_CALLBACK (vnr_window_cmd_open) },
-    { "FileOpenDir", GTK_STOCK_DIRECTORY, N_("Open _Folder..."), "<control>F",
-      N_("Open a Folder"),
-      G_CALLBACK (vnr_window_cmd_open_dir) },
-    { "FileClose", GTK_STOCK_CLOSE, N_("_Close"), "<control>W",
-      N_("Close window"),
-      G_CALLBACK (gtk_main_quit) },
-    { "HelpAbout", GTK_STOCK_ABOUT, N_("_About"), NULL,
-      N_("About this application"),
-      G_CALLBACK (vnr_window_cmd_about) },
-    { "EditPreferences", GTK_STOCK_PREFERENCES, N_("_Preferences..."), NULL,
-      N_("User preferences for Viewnior"),
-      G_CALLBACK (vnr_window_cmd_preferences) }
-};
-
-static const GtkActionEntry action_entry_save[] = {
-    { "FileSave", GTK_STOCK_SAVE, N_("_Save"), "<control>S",
-      N_("Save changes"),
-      G_CALLBACK (save_image_cb) },
-};
-
-static const GtkToggleActionEntry toggle_entry_properties[] = {
-    { "Properties", GTK_STOCK_PROPERTIES, N_("_Properties"), NULL,
-      N_("Properties"),
-      G_CALLBACK (vnr_window_cmd_open_menu) },
-};
-
-static const GtkActionEntry action_entry_wallpaper[] = {
-    { "SetAsWallpaper", NULL, N_("Set as _Wallpaper"), "<control>F8",
-      N_("Set the selected image as the desktop background"),
-      G_CALLBACK (vnr_set_wallpaper) },
-};
-
-static const GtkActionEntry action_entries_image[] = {
-    { "FileOpenWith", NULL, N_("Open _With"), NULL,
-      N_("Open the selected image with a different application"),
-      NULL},
-    { "FileDelete", GTK_STOCK_DELETE, N_("_Delete"), NULL,
-      N_("Delete the current file"),
-      G_CALLBACK (vnr_window_cmd_delete) },
-    { "FileProperties", GTK_STOCK_PROPERTIES, N_("_Properties..."), "<Alt>Return",
-      N_("Show information about the current file"),
-      G_CALLBACK (vnr_window_cmd_properties) },
-    { "FileReload", GTK_STOCK_REFRESH, N_("_Reload"), NULL,
-      N_("Reload the current file"),
-      G_CALLBACK (vnr_window_cmd_reload) },
-    { "Delete", NULL, N_("_Delete"), "Delete",
-      N_("Delete the current file"),
-      G_CALLBACK (vnr_window_cmd_delete) },
-    { "ViewZoomIn", GTK_STOCK_ZOOM_IN, N_("_Zoom In"), "<control>plus",
-      N_("Enlarge the image"),
-      G_CALLBACK (vnr_window_cmd_zoom_in) },
-    { "ViewZoomOut", GTK_STOCK_ZOOM_OUT, N_("Zoom _Out"), "<control>minus",
-      N_("Shrink the image"),
-      G_CALLBACK (vnr_window_cmd_zoom_out) },
-    { "ViewZoomNormal", GTK_STOCK_ZOOM_100, N_("_Normal Size"), "<control>0",
-      N_("Show the image at its normal size"),
-      G_CALLBACK (vnr_window_cmd_normal_size) },
-    { "ViewZoomFit", GTK_STOCK_ZOOM_FIT, N_("Best _Fit"), NULL,
-      N_("Fit the image to the window"),
-      G_CALLBACK (vnr_window_cmd_fit) },
-    { "ControlEqual", GTK_STOCK_ZOOM_IN, N_("_Zoom In"), "<control>equal",
-      N_("Shrink the image"),
-      G_CALLBACK (vnr_window_cmd_zoom_in) },
-    { "ControlKpAdd", GTK_STOCK_ZOOM_IN, N_("_Zoom In"), "<control>KP_Add",
-      N_("Shrink the image"),
-      G_CALLBACK (vnr_window_cmd_zoom_in) },
-    { "ControlKpSub", GTK_STOCK_ZOOM_OUT, N_("Zoom _Out"), "<control>KP_Subtract",
-      N_("Shrink the image"),
-      G_CALLBACK (vnr_window_cmd_zoom_out) },
-};
-
-static const GtkActionEntry action_entries_static_image[] = {
-    { "ImageRotateCW", "object-rotate-right", N_("Rotate _Clockwise"), "<control>R",
-      N_("Rotate image clockwise"),
-      G_CALLBACK (vnr_window_cmd_rotate_cw) },
-    { "ImageRotateCCW", "object-rotate-left", N_("Rotate _Anti-clockwise"), "<control><shift>R",
-      N_("Rotate image anti-clockwise"),
-      G_CALLBACK (vnr_window_cmd_rotate_ccw) },
-    { "ImageFlipVertical", "object-flip-vertical", N_("Flip _Vertical"), NULL,
-      N_("Flip image vertically"),
-      G_CALLBACK (vnr_window_cmd_flip_vertical) },
-    { "ImageFlipHorizontal", "object-flip-horizontal", N_("Flip _Horizontal"), NULL,
-      N_("Flip image horizontally"),
-      G_CALLBACK (vnr_window_cmd_flip_horizontal) },
-    { "ImageCrop", NULL, N_("Crop..."), NULL,
-      N_("Crop"),
-      G_CALLBACK (vnr_window_cmd_crop) },
-};
-
-static const GtkToggleActionEntry toggle_entries_image[] = {
-    { "ViewFullscreen", GTK_STOCK_FULLSCREEN, N_("Full _Screen"), "F11",
-      N_("Show in fullscreen mode"),
-      G_CALLBACK (vnr_window_cmd_fullscreen) },
-    { "ViewResizeWindow", NULL, N_("_Adjust window size"), NULL,
-      N_("Adjust window size to fit the image"),
-      G_CALLBACK (vnr_window_cmd_resize) },
-};
-
-static const GtkToggleActionEntry toggle_entries_window[] = {
-    { "ViewMenuBar", NULL, N_("Menu Bar"), NULL,
-      N_("Show Menu Bar"),
-      G_CALLBACK (vnr_window_cmd_menu_bar) },
-    { "ViewToolbar", NULL, N_("Toolbar"), NULL,
-      N_("Show Toolbar"),
-      G_CALLBACK (vnr_window_cmd_toolbar) },
-    { "ViewScrollbar", NULL, N_("Scrollbar"), NULL,
-      N_("Show Scrollbar"),
-      G_CALLBACK (vnr_window_cmd_scrollbar) },
-    { "ViewStatusbar", NULL, N_("Statusbar"), NULL,
-      N_("Show Statusbar"),
-      G_CALLBACK (vnr_window_cmd_statusbar) },
-};
-
-static const GtkToggleActionEntry toggle_entries_collection[] = {
-    { "ViewSlideshow", GTK_STOCK_NETWORK, N_("Sli_deshow"), "F5",
-      N_("Show in slideshow mode"),
-      G_CALLBACK (vnr_window_cmd_slideshow) },
-};
-
-static const GtkActionEntry action_entries_collection[] = {
-    { "GoPrevious", GTK_STOCK_GO_BACK, N_("_Previous Image"), "<Alt>Left",
-      N_("Go to the previous image of the collection"),
-      G_CALLBACK (vnr_window_cmd_prev) },
-    { "GoNext", GTK_STOCK_GO_FORWARD, N_("_Next Image"), "<Alt>Right",
-      N_("Go to the next image of the collection"),
-      G_CALLBACK (vnr_window_cmd_next) },
-    { "GoFirst", GTK_STOCK_GOTO_FIRST, N_("_First Image"), "<Alt>Home",
-      N_("Go to the first image of the collection"),
-      G_CALLBACK (vnr_window_cmd_first) },
-    { "GoLast", GTK_STOCK_GOTO_LAST, N_("_Last Image"), "<Alt>End",
-      N_("Go to the last image of the collection"),
-      G_CALLBACK (vnr_window_cmd_last) },
-};
-
-/*************************************************************/
-/***** Stuff that deals with the type ************************/
-/*************************************************************/
-/* Modified version of eog's eog_window_key_press */
-static gint
-vnr_window_key_press (GtkWidget *widget, GdkEventKey *event)
+void
+vnr_window_apply_preferences_to_all (void)
 {
-    gint result = FALSE;
-    VnrWindow *window = VNR_WINDOW(widget);
-    GtkWidget *toolbar_focus_child;
-    GtkWidget *msg_area_focus_child;
+    GtkApplication *app = GTK_APPLICATION (g_application_get_default ());
 
-    toolbar_focus_child = gtk_container_get_focus_child(GTK_CONTAINER(window->toolbar));
-    msg_area_focus_child = gtk_container_get_focus_child(GTK_CONTAINER(window->msg_area));
-
-    switch(event->keyval){
-        case GDK_KEY_Left:
-            if (event->state & GDK_MOD1_MASK)
-            {
-                vnr_window_cmd_prev (NULL, window);
-                result = TRUE;
-                break;
-            } /* else fall-trough is intended */
-        case GDK_KEY_Up:
-            if (!uni_scroll_win_image_fits (UNI_SCROLL_WIN (window->scroll_view)))
-            {
-                /* break to let scrollview handle the key */
-                break;
-            }
-            if (toolbar_focus_child != NULL || msg_area_focus_child != NULL)
-                break;
-
-            vnr_window_cmd_prev (NULL, window);
-            result = TRUE;
-            break;
-        case GDK_KEY_Right:
-            if (event->state & GDK_MOD1_MASK)
-            {
-                vnr_window_cmd_next (NULL, window);
-                result = TRUE;
-                break;
-            } /* else fall-trough is intended */
-        case GDK_KEY_Down:
-            if (!uni_scroll_win_image_fits (UNI_SCROLL_WIN (window->scroll_view)))
-            {
-                /* break to let scrollview handle the key */
-                break;
-            }
-            if (toolbar_focus_child != NULL || msg_area_focus_child != NULL)
-                break;
-
-            vnr_window_cmd_next (NULL, window);
-            result = TRUE;
-            break;
-        case GDK_KEY_Page_Up:
-            vnr_window_cmd_prev (NULL, window);
-            result = TRUE;
-            break;
-        case GDK_KEY_Page_Down:
-            vnr_window_cmd_next (NULL, window);
-            result = TRUE;
-            break;
-        case GDK_KEY_Escape:
-        case 'q':
-            if(window->mode != VNR_WINDOW_MODE_NORMAL)
-                vnr_window_unfullscreen(window);
-            else
-                gtk_main_quit();
-            break;
-        case GDK_KEY_space:
-            if (toolbar_focus_child != NULL || msg_area_focus_child != NULL)
-                break;
-            vnr_window_next(window, TRUE);
-            result = TRUE;
-            break;
-        case GDK_KEY_BackSpace:
-            vnr_window_prev(window);
-            result = TRUE;
-            break;
-        case GDK_KEY_Home:
-            vnr_window_first(window);
-            result = TRUE;
-            break;
-        case GDK_KEY_End:
-            vnr_window_last(window);
-            result = TRUE;
-            break;
-        case 'h':
-            vnr_window_cmd_flip_horizontal(NULL, window);
-            break;
-        case 'v':
-            vnr_window_cmd_flip_vertical(NULL, window);
-            break;
-        case 'c':
-            vnr_window_cmd_crop(NULL, window);
-            break;
-    }
-
-    if (result == FALSE && GTK_WIDGET_CLASS (vnr_window_parent_class)->key_press_event)
-        result = (* GTK_WIDGET_CLASS (vnr_window_parent_class)->key_press_event) (widget, event);
-
-    return result;
+    for (GList *it = gtk_application_get_windows (app); it; it = it->next)
+        if (VNR_IS_WINDOW (it->data))
+            apply_preferences (it->data);
 }
 
-static void
-vnr_window_drag_data_received (GtkWidget *widget,
-                               GdkDragContext *context,
-                               gint x, gint y,
-                               GtkSelectionData *selection_data,
-                               guint info, guint time)
+/*************************************************************/
+/***** Loading and showing images ****************************/
+/*************************************************************/
+
+static VnrImage *
+find_cached (VnrWindow *window, const char *path)
 {
-    GSList *uri_list = NULL;
-    GdkAtom target = gtk_selection_data_get_target (selection_data);
-    GdkDragAction suggested_action;
-
-    if (!gtk_targets_include_uri (&target, 1))
-        return;
-
-    if (gtk_drag_get_source_widget (context))
-        return;
-
-    suggested_action = gdk_drag_context_get_suggested_action (context);
-    if (suggested_action == GDK_ACTION_COPY || suggested_action == GDK_ACTION_ASK)
+    for (guint i = 0; i < window->cache->len; i++)
     {
-        const guchar *data = gtk_selection_data_get_data (selection_data);
+        VnrImage *image = g_ptr_array_index (window->cache, i);
 
-        uri_list = vnr_tools_parse_uri_string_list_to_file_list ((gchar *) data);
-        if(uri_list == NULL)
+        if (g_str_equal (image->path, path) && vnr_image_is_fresh (image))
+            return image;
+    }
+    return NULL;
+}
+
+/* Decodes the next and the previous image, so that going there is instant, and
+ * forgets all others */
+static gboolean
+preload_neighbours (gpointer data)
+{
+    VnrWindow *window = data;
+    GPtrArray *cache;
+    guint n = window->files->len;
+    guint neighbours[2];
+
+    window->preload_source = 0;
+    if (window->pending)
+        return G_SOURCE_REMOVE;
+
+    cache = g_ptr_array_new_with_free_func (g_object_unref);
+    if (n > 1 && !(window->image && window->image->pixbuf
+                   && gdk_pixbuf_get_byte_length (window->image->pixbuf) > PRELOAD_MAX_BYTES))
+    {
+        neighbours[0] = (window->index + 1) % n;
+        neighbours[1] = (window->index + n - 1) % n;
+
+        for (guint i = 0; i < (n > 2 ? 2 : 1); i++)
         {
-            vnr_window_close(VNR_WINDOW (widget));
-            gtk_action_group_set_sensitive(VNR_WINDOW (widget)->actions_collection, FALSE);
-            deny_slideshow(VNR_WINDOW (widget));
-            vnr_message_area_show(VNR_MESSAGE_AREA (VNR_WINDOW (widget)->msg_area), TRUE,
-                                  _("The given locations contain no images."),
-                                  TRUE);
-            return;
+            VnrFile *file = g_ptr_array_index (window->files, neighbours[i]);
+            VnrImage *image = find_cached (window, file->path);
+
+            g_ptr_array_add (cache, image ? g_object_ref (image)
+                                          : vnr_image_load (file->path));
+        }
+    }
+    g_ptr_array_unref (window->cache);
+    window->cache = cache;
+
+    if (window->menu_bar && gtk_widget_get_visible (window->menu_bar))
+        update_open_with (window);
+    return G_SOURCE_REMOVE;
+}
+
+static void
+queue_preload (VnrWindow *window)
+{
+    if (!window->preload_source)
+        window->preload_source = g_idle_add_full (G_PRIORITY_LOW, preload_neighbours,
+                                                  window, NULL);
+}
+
+static void
+present (VnrWindow *window)
+{
+    g_clear_handle_id (&window->present_source, g_source_remove);
+    if (window->presented)
+        return;
+
+    window->presented = TRUE;
+    gtk_window_present (GTK_WINDOW (window));
+    gtk_widget_grab_focus (window->view);
+}
+
+static gboolean
+present_timeout_cb (gpointer data)
+{
+    VnrWindow *window = data;
+
+    window->present_source = 0;
+    present (window);
+    return G_SOURCE_REMOVE;
+}
+
+/* Makes the window as big as the image, if that fits on the screen */
+static void
+resize_to_image (VnrWindow *window)
+{
+    int width, height;
+
+    /* Before the window is shown, this sets the size to go back to. */
+    if (window->presented && (window->mode != MODE_NORMAL
+                              || gtk_window_is_maximized (GTK_WINDOW (window))))
+        return;
+
+    get_monitor_size (window, &width, &height);
+    uni_image_view_request_size (get_view (window), width, height);
+    gtk_window_set_default_size (GTK_WINDOW (window), -1, -1);
+    window->sized = TRUE;
+}
+
+static gboolean
+slideshow_timeout_cb (gpointer data)
+{
+    VnrWindow *window = data;
+
+    window->slideshow_source = 0;
+    g_action_group_activate_action (G_ACTION_GROUP (window), "next", NULL);
+    return G_SOURCE_REMOVE;
+}
+
+/* The time starts when an image is on the screen, however long it took to load. */
+static void
+restart_slideshow_timeout (VnrWindow *window)
+{
+    g_clear_handle_id (&window->slideshow_source, g_source_remove);
+    if (window->mode == MODE_SLIDESHOW)
+        window->slideshow_source = g_timeout_add_seconds (vnr_prefs_get ()->slideshow_timeout,
+                                                          slideshow_timeout_cb, window);
+}
+
+static void
+set_image (VnrWindow *window, VnrImage *image)
+{
+    /* Going back to the last image is common */
+    if (window->image && window->image != image && vnr_image_is_fresh (window->image))
+        g_ptr_array_add (window->cache, g_object_ref (window->image));
+
+    g_set_object (&window->image, image);
+    g_clear_pointer (&window->format, g_free);
+}
+
+static void
+show_no_images_error (VnrWindow *window)
+{
+    vnr_message_area_show_error (get_message_area (window),
+                                 _("The given locations contain no images."));
+}
+
+static void
+show_image (VnrWindow *window, VnrImage *image)
+{
+    VnrPrefs *prefs = vnr_prefs_get ();
+    UniImageView *view = get_view (window);
+
+    set_image (window, image);
+
+    if (image->error)
+    {
+        uni_image_view_set_texture (view, NULL);
+        vnr_message_area_show_error (get_message_area (window), image->error->message);
+    }
+    else
+    {
+        vnr_message_area_hide (get_message_area (window));
+
+        if (window->mode != MODE_NORMAL && prefs->fit_on_fullscreen)
+            uni_image_view_set_fitting (view, UNI_FITTING_FULL);
+        else if (prefs->zoom == VNR_PREFS_ZOOM_SMART)
+            uni_image_view_set_fitting (view, UNI_FITTING_NORMAL);
+        else if (prefs->zoom == VNR_PREFS_ZOOM_FIT)
+            uni_image_view_set_fitting (view, UNI_FITTING_FULL);
+
+        if (image->anim)
+            uni_image_view_set_animation (view, image->anim);
+        else
+            uni_image_view_set_texture (view, vnr_image_get_texture (image));
+
+        if (prefs->zoom == VNR_PREFS_ZOOM_NORMAL
+            && !(window->mode != MODE_NORMAL && prefs->fit_on_fullscreen))
+            uni_image_view_set_zoom (view, 1.0);
+
+        if (!window->sized || prefs->auto_resize)
+            resize_to_image (window);
+    }
+
+    update_actions (window);
+    update_properties (window);
+    queue_update (window);
+    queue_preload (window);
+    restart_slideshow_timeout (window);
+    present (window);
+}
+
+static gboolean
+show_file_cb (gpointer data)
+{
+    VnrWindow *window = data;
+
+    window->next_source = 0;
+    show_file (window);
+    return G_SOURCE_REMOVE;
+}
+
+static void
+image_loaded_cb (VnrImage *image, VnrWindow *window)
+{
+    VnrFile *file = get_file (window);
+
+    if (window->pending != image)
+        return;
+
+    g_signal_handlers_disconnect_by_func (image, image_loaded_cb, window);
+    window->pending = NULL;
+    set_busy (window, FALSE);
+    show_image (window, image);
+
+    /* The user has moved on in the meantime. The image is drawn first anyway, so
+     * that holding down a key flips through the images. */
+    if (file && !g_str_equal (file->path, image->path) && !window->next_source)
+        window->next_source = g_idle_add (show_file_cb, window);
+    g_object_unref (image);
+}
+
+/* Takes ownership of @image */
+static void
+wait_for_image (VnrWindow *window, VnrImage *image)
+{
+    window->pending = image;
+    g_signal_connect_object (image, "loaded", G_CALLBACK (image_loaded_cb), window, 0);
+    set_busy (window, TRUE);
+}
+
+/* Shows the file at the current index */
+static void
+show_file (VnrWindow *window)
+{
+    VnrFile *file = get_file (window);
+    VnrImage *image;
+
+    /* One at a time. image_loaded_cb() continues with the latest index. */
+    if (!file || window->pending)
+        return;
+
+    image = find_cached (window, file->path);
+    if (!image)
+        wait_for_image (window, vnr_image_load (file->path));
+    else if (!image->ready)
+        wait_for_image (window, g_object_ref (image));
+    else
+    {
+        g_object_ref (image);
+        show_image (window, image);
+        g_object_unref (image);
+    }
+}
+
+static void
+cancel_loading (VnrWindow *window)
+{
+    if (window->pending)
+        g_signal_handlers_disconnect_by_func (window->pending, image_loaded_cb, window);
+    g_clear_object (&window->pending);
+    g_clear_handle_id (&window->next_source, g_source_remove);
+    set_busy (window, FALSE);
+}
+
+static void
+close_image (VnrWindow *window)
+{
+    cancel_loading (window);
+    set_image (window, NULL);
+    uni_image_view_set_texture (get_view (window), NULL);
+    vnr_message_area_hide (get_message_area (window));
+    update_actions (window);
+    update_properties (window);
+    queue_update (window);
+}
+
+static void
+reload_image (VnrWindow *window)
+{
+    if (!window->image || window->pending)
+        return;
+    g_ptr_array_set_size (window->cache, 0);
+    wait_for_image (window, vnr_image_load (window->image->path));
+}
+
+static void
+listed_cb (GObject *source, GAsyncResult *result, gpointer data)
+{
+    VnrWindow *window = data;
+    GPtrArray *files = vnr_file_list_finish (result, NULL);
+    VnrFile *current;
+    guint index;
+
+    if (!files)                 /* cancelled, the window may be gone */
+        return;
+    g_clear_object (&window->listing);
+
+    current = get_file (window);
+    if (current)
+    {
+        for (index = 0; index < files->len; index++)
+            if (g_str_equal (((VnrFile *) g_ptr_array_index (files, index))->path,
+                             current->path))
+                break;
+
+        /* A file with an unknown type that was opened explicitly */
+        if (index == files->len)
+        {
+            VnrFile *file = vnr_file_new (current->path);
+
+            for (index = 0; index < files->len; index++)
+                if (vnr_file_compare (&g_ptr_array_index (files, index), &file) > 0)
+                    break;
+            g_ptr_array_insert (files, index, file);
+        }
+    }
+    else
+        index = 0;
+
+    g_ptr_array_unref (window->files);
+    window->files = files;
+    window->index = index;
+
+    if (files->len == 0)
+    {
+        close_image (window);
+        show_no_images_error (window);
+        present (window);
+        return;
+    }
+
+    if (!current)
+        show_file (window);
+    update_actions (window);
+    queue_update (window);
+    queue_preload (window);
+
+    if (window->start_slideshow)
+    {
+        window->start_slideshow = FALSE;
+        if (files->len > 1)
+            set_mode (window, MODE_SLIDESHOW);
+    }
+}
+
+static void
+open_paths (VnrWindow *window, GStrv paths)
+{
+    gboolean single = !paths[1] && !g_file_test (paths[0], G_FILE_TEST_IS_DIR);
+
+    if (window->listing)
+        g_cancellable_cancel (window->listing);
+    g_clear_object (&window->listing);
+
+    cancel_loading (window);
+    g_ptr_array_set_size (window->files, 0);
+    window->index = 0;
+
+    /* A single file is shown at once. The others in its folder are looked up
+     * at the same time. */
+    window->listing = g_cancellable_new ();
+    if (single)
+    {
+        char *folder = g_path_get_dirname (paths[0]);
+
+        g_ptr_array_add (window->files, vnr_file_new (paths[0]));
+        show_file (window);
+        vnr_file_list_async ((char *[]) { folder, NULL }, vnr_prefs_get ()->show_hidden,
+                             window->listing, listed_cb, window);
+        g_free (folder);
+    }
+    else
+        vnr_file_list_async (paths, vnr_prefs_get ()->show_hidden,
+                             window->listing, listed_cb, window);
+}
+
+static void
+open_files (VnrWindow *window, GSList *files)
+{
+    GStrvBuilder *builder = g_strv_builder_new ();
+    GStrv paths;
+
+    for (GSList *it = files; it; it = it->next)
+    {
+        char *path = g_file_get_path (it->data);
+
+        if (path)
+            g_strv_builder_add (builder, path);
+        g_free (path);
+    }
+    paths = g_strv_builder_end (builder);
+    g_strv_builder_unref (builder);
+
+    if (paths[0])
+        open_paths (window, paths);
+    else
+        show_no_images_error (window);
+    g_strfreev (paths);
+}
+
+static void
+go_to (VnrWindow *window, guint index)
+{
+    if (window->files->len < 2)
+        return;
+    window->index = index;
+    show_file (window);
+}
+
+static void
+go_next (VnrWindow *window)
+{
+    if (window->files->len)
+        go_to (window, (window->index + 1) % window->files->len);
+}
+
+static void
+go_previous (VnrWindow *window)
+{
+    if (window->files->len)
+        go_to (window, (window->index + window->files->len - 1) % window->files->len);
+}
+
+/*************************************************************/
+/***** Fullscreen and slideshow ******************************/
+/*************************************************************/
+
+static gboolean
+autohide_cb (gpointer data)
+{
+    VnrWindow *window = data;
+
+    /* Not while its menu is open */
+    if (gtk_menu_button_get_active (GTK_MENU_BUTTON (window->menu_button)))
+        return G_SOURCE_CONTINUE;
+
+    window->autohide_source = 0;
+    gtk_widget_set_visible (window->toolbar, FALSE);
+    gtk_widget_set_cursor_from_name (GTK_WIDGET (window), "none");
+    gtk_widget_grab_focus (window->view);
+    return G_SOURCE_REMOVE;
+}
+
+static void
+restart_autohide (VnrWindow *window)
+{
+    g_clear_handle_id (&window->autohide_source, g_source_remove);
+    window->autohide_source = g_timeout_add (FULLSCREEN_TIMEOUT, autohide_cb, window);
+}
+
+static void
+motion_cb (GtkEventControllerMotion *controller, double x, double y, VnrWindow *window)
+{
+    /* GTK also reports motion when only the widgets have moved */
+    if (window->mode == MODE_NORMAL
+        || (fabs (x - window->pointer_x) < 1 && fabs (y - window->pointer_y) < 1))
+        return;
+    window->pointer_x = x;
+    window->pointer_y = y;
+
+    if (y < 20)
+        gtk_widget_set_visible (window->toolbar, TRUE);
+    gtk_widget_set_cursor (GTK_WIDGET (window), NULL);
+    restart_autohide (window);
+
+    /* Stays while the mouse is over it */
+    if (gtk_widget_get_visible (window->toolbar)
+        && y < gtk_widget_get_height (window->toolbar))
+        g_clear_handle_id (&window->autohide_source, g_source_remove);
+}
+
+static void
+fs_toggle_cb (GtkCheckButton *button, GParamSpec *pspec, VnrWindow *window)
+{
+    if (window->mode != MODE_NORMAL)
+        set_mode (window, gtk_check_button_get_active (button) ? MODE_SLIDESHOW
+                                                               : MODE_FULLSCREEN);
+}
+
+static void
+fs_timeout_cb (GtkSpinButton *spin, VnrWindow *window)
+{
+    int seconds = gtk_spin_button_get_value_as_int (spin);
+
+    gtk_label_set_text (GTK_LABEL (window->fs_seconds),
+                        ngettext (" second", " seconds", seconds));
+    vnr_prefs_set_slideshow_timeout (seconds);
+    restart_slideshow_timeout (window);
+}
+
+static void
+build_fullscreen_controls (VnrWindow *window)
+{
+    GtkWidget *box = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 4);
+    GtkWidget *leave = gtk_button_new_from_icon_name ("view-restore-symbolic");
+
+    window->fs_controls = box;
+    gtk_widget_set_hexpand (box, TRUE);
+
+    window->fs_toggle = gtk_check_button_new_with_label (_("Show next image after: "));
+    gtk_widget_set_focus_on_click (window->fs_toggle, FALSE);
+    g_signal_connect (window->fs_toggle, "notify::active", G_CALLBACK (fs_toggle_cb), window);
+    gtk_box_append (GTK_BOX (box), window->fs_toggle);
+
+    window->fs_seconds = gtk_label_new (NULL);
+    window->fs_timeout = gtk_spin_button_new_with_range (1, 30, 1);
+    g_signal_connect (window->fs_timeout, "value-changed", G_CALLBACK (fs_timeout_cb), window);
+    gtk_spin_button_set_value (GTK_SPIN_BUTTON (window->fs_timeout),
+                               vnr_prefs_get ()->slideshow_timeout);
+    gtk_label_set_text (GTK_LABEL (window->fs_seconds),
+                        ngettext (" second", " seconds", vnr_prefs_get ()->slideshow_timeout));
+    gtk_box_append (GTK_BOX (box), window->fs_timeout);
+    gtk_box_append (GTK_BOX (box), window->fs_seconds);
+
+    window->fs_filename = gtk_label_new (NULL);
+    gtk_label_set_ellipsize (GTK_LABEL (window->fs_filename), PANGO_ELLIPSIZE_END);
+    gtk_widget_set_hexpand (window->fs_filename, TRUE);
+    gtk_box_append (GTK_BOX (box), window->fs_filename);
+
+    gtk_button_set_has_frame (GTK_BUTTON (leave), FALSE);
+    gtk_widget_set_focus_on_click (leave, FALSE);
+    gtk_actionable_set_action_name (GTK_ACTIONABLE (leave), "win.fullscreen");
+    gtk_box_append (GTK_BOX (box), leave);
+
+    gtk_box_insert_child_after (GTK_BOX (window->toolbar), box,
+                                gtk_widget_get_prev_sibling (window->menu_button));
+}
+
+static void
+set_mode (VnrWindow *window, VnrWindowMode mode)
+{
+    VnrPrefs *prefs = vnr_prefs_get ();
+    gboolean was_normal = window->mode == MODE_NORMAL;
+    gboolean normal = mode == MODE_NORMAL;
+
+    if (window->mode == mode)
+        return;
+    window->mode = mode;
+
+    if (was_normal && !window->fs_controls)
+        build_fullscreen_controls (window);
+
+    if (was_normal != normal)
+    {
+        update_bars (window);
+        update_background (window);
+
+        if (normal)
+        {
+            gtk_window_unfullscreen (GTK_WINDOW (window));
+            g_clear_handle_id (&window->autohide_source, g_source_remove);
+            gtk_widget_set_cursor (GTK_WIDGET (window), NULL);
+        }
+        else
+        {
+            gtk_window_fullscreen (GTK_WINDOW (window));
+            restart_autohide (window);
         }
 
-        vnr_window_open_from_list(VNR_WINDOW (widget), uri_list);
+        if (prefs->fit_on_fullscreen)
+        {
+            if (!normal || prefs->zoom == VNR_PREFS_ZOOM_FIT)
+                uni_image_view_set_fitting (get_view (window), UNI_FITTING_FULL);
+            else if (prefs->zoom == VNR_PREFS_ZOOM_SMART)
+                uni_image_view_set_fitting (get_view (window), UNI_FITTING_NORMAL);
+            else if (prefs->zoom == VNR_PREFS_ZOOM_NORMAL)
+                uni_image_view_set_zoom (get_view (window), 1.0);
+        }
+    }
+
+    gtk_check_button_set_active (GTK_CHECK_BUTTON (window->fs_toggle), mode == MODE_SLIDESHOW);
+    set_action_state (window, "fullscreen", !normal);
+    set_action_state (window, "slideshow", mode == MODE_SLIDESHOW);
+    restart_slideshow_timeout (window);
+    update_actions (window);
+    queue_update (window);
+}
+
+static void
+toggle_fullscreen (VnrWindow *window)
+{
+    set_mode (window, window->mode == MODE_NORMAL ? MODE_FULLSCREEN : MODE_NORMAL);
+}
+
+/* The desktop can end fullscreen mode, too */
+static void
+fullscreened_cb (VnrWindow *window)
+{
+    if (window->presented && !gtk_window_is_fullscreen (GTK_WINDOW (window)))
+        set_mode (window, MODE_NORMAL);
+}
+
+static void
+maximized_cb (VnrWindow *window)
+{
+    gboolean maximized = gtk_window_is_maximized (GTK_WINDOW (window));
+
+    if (window->presented && maximized != vnr_prefs_get ()->start_maximized)
+    {
+        vnr_prefs_get ()->start_maximized = maximized;
+        vnr_prefs_save ();
     }
 }
 
-static void
-vnr_window_class_init (VnrWindowClass * klass)
-{
-    GtkWidgetClass *widget_class = (GtkWidgetClass *) klass;
-
-    widget_class->key_press_event = vnr_window_key_press;
-    widget_class->drag_data_received = vnr_window_drag_data_received;
-}
-
-GtkWindow *
-vnr_window_new ()
-{
-    return (GtkWindow *) g_object_new (VNR_TYPE_WINDOW, NULL);
-}
+/*************************************************************/
+/***** Editing and saving ************************************/
+/*************************************************************/
 
 static void
-vnr_window_init (VnrWindow * window)
+image_modified (VnrWindow *window)
 {
+    VnrPrefs *prefs = vnr_prefs_get ();
+
+    /* The format is only looked up now, as most images are never edited */
+    if (!window->format)
+        window->format = vnr_image_get_writable_format (window->image);
+
+    uni_image_view_set_texture (get_view (window), vnr_image_get_texture (window->image));
+    update_actions (window);
+    update_properties (window);
+    queue_update (window);
+
+    if (!vnr_image_is_modified (window->image))
+        vnr_message_area_hide (get_message_area (window));
+    else if (!window->format)
+        vnr_message_area_show_error (get_message_area (window),
+            _("Image modifications cannot be saved.\nWriting in this format is not supported."));
+    else if (prefs->behavior_modify == VNR_PREFS_MODIFY_SAVE)
+        save_image (window);
+    else if (prefs->behavior_modify == VNR_PREFS_MODIFY_ASK)
+        vnr_message_area_ask_save (get_message_area (window));
+}
+
+static void
+transform_image (VnrWindow *window, VnrTransform transform)
+{
+    VnrImage *image = get_current_image (window);
+
+    if (!image || !image->pixbuf)
+        return;
+
+    if (window->mode == MODE_SLIDESHOW)
+        set_mode (window, MODE_FULLSCREEN);
+
+    if (vnr_image_transform (image, transform))
+        image_modified (window);
+    else
+        vnr_message_area_show_error (get_message_area (window), _("Not enough virtual memory."));
+}
+
+static void
+crop_cb (const GdkRectangle *area, gpointer data)
+{
+    VnrWindow *window = data;
+    VnrImage *image = get_current_image (window);
+
+    if (!image)
+        return;
+    if (vnr_image_crop (image, area))
+        image_modified (window);
+    else
+        vnr_message_area_show_error (get_message_area (window), _("Not enough virtual memory."));
+}
+
+static void
+crop_image (VnrWindow *window)
+{
+    VnrImage *image = get_current_image (window);
+    int width, height;
+
+    if (!image || !image->pixbuf)
+        return;
+    if (window->mode == MODE_SLIDESHOW)
+        set_mode (window, MODE_FULLSCREEN);
+
+    /* The dialog is modal, so the image can't change behind it. */
+    get_monitor_size (window, &width, &height);
+    vnr_crop_show_dialog (GTK_WINDOW (window), vnr_image_get_texture (image),
+                          width, height - 100, crop_cb, window);
+}
+
+static void
+saved_cb (GObject *source, GAsyncResult *result, gpointer data)
+{
+    VnrWindow *window = data;
+    VnrImage *image = VNR_IMAGE (source);
     GError *error = NULL;
-    GtkAction *action;
+    gboolean saved = vnr_image_save_finish (image, result, &error);
 
-    window->writable_format_name = NULL;
-    window->file_list = NULL;
-    window->fs_controls = NULL;
-    window->fs_source = NULL;
-    window->ss_timeout = 5;
-    window->slideshow = TRUE;
-    window->cursor_is_hidden = FALSE;
-    window->disable_autohide = FALSE;
-    window->actions_open_with = NULL;
-    window->open_with_menu_id = 0;
+    window->saving = FALSE;
+    set_busy (window, FALSE);
 
-    window->prefs = (VnrPrefs*)vnr_prefs_new (GTK_WIDGET(window));
+    if (!saved)
+        vnr_message_area_show_error (get_message_area (window), error->message);
+    else if (image == window->image)
+    {
+        if (vnr_prefs_get ()->reload_on_save)
+            reload_image (window);
+        update_properties (window);
+    }
+    g_clear_error (&error);
 
-    window->mode = VNR_WINDOW_MODE_NORMAL;
+    update_actions (window);
+    queue_update (window);
+    g_application_release (g_application_get_default ());
+    g_object_unref (window);
+}
 
-    gtk_window_set_title ((GtkWindow *) window, "Viewnior");
-    gtk_window_set_default_icon_name ("viewnior");
+static void
+save_image (VnrWindow *window)
+{
+    VnrPrefs *prefs = vnr_prefs_get ();
+    VnrImage *image = get_current_image (window);
 
-    /* Build MENUBAR and TOOLBAR */
-    window->ui_mngr = gtk_ui_manager_new();
+    if (!image || !window->format || !vnr_image_is_modified (image))
+        return;
 
-    window->actions_window = gtk_action_group_new("MenuActionsWindow");
+    vnr_message_area_hide (get_message_area (window));
+    window->saving = TRUE;
+    update_actions (window);
+    set_busy (window, TRUE);
 
+    /* Closing the window must not interrupt it */
+    g_application_hold (g_application_get_default ());
+    vnr_image_save_async (image, window->format, prefs->jpeg_quality, prefs->png_compression,
+                          saved_cb, g_object_ref (window));
+}
 
-    gtk_action_group_set_translation_domain (window->actions_window,
-                                             GETTEXT_PACKAGE);
+static void
+delete_image (VnrWindow *window, VnrImage *image)
+{
+    GFile *file = g_file_new_for_path (image->path);
+    GError *error = NULL;
 
-    gtk_action_group_add_actions (window->actions_window,
-                                  action_entries_window,
-                                  G_N_ELEMENTS (action_entries_window),
-                                  window);
+    if (!g_file_delete (file, NULL, &error))
+    {
+        vnr_message_area_show_error (get_message_area (window), error->message);
+        g_error_free (error);
+        g_object_unref (file);
+        return;
+    }
+    g_object_unref (file);
 
-    gtk_ui_manager_insert_action_group (window->ui_mngr,
-                                        window->actions_window, 0);
+    for (guint i = 0; i < window->files->len; i++)
+    {
+        if (!g_str_equal (((VnrFile *) g_ptr_array_index (window->files, i))->path, image->path))
+            continue;
+        g_ptr_array_remove_index (window->files, i);
+        if (window->index > i)
+            window->index--;
+        break;
+    }
+    if (window->index >= window->files->len)
+        window->index = 0;
 
-    window->action_save = gtk_action_group_new("MenuActionSave");
+    close_image (window);
+    if (window->files->len)
+        show_file (window);
+    else if (!window->listing)
+    {
+        set_mode (window, MODE_NORMAL);
+        show_no_images_error (window);
+    }
+}
 
+typedef struct {
+    VnrWindow *window;
+    VnrImage *image;
+} DeleteQuestion;
 
-    gtk_action_group_set_translation_domain (window->action_save,
-                                             GETTEXT_PACKAGE);
+static void
+delete_response_cb (GObject *dialog, GAsyncResult *result, gpointer data)
+{
+    DeleteQuestion *question = data;
 
-    gtk_action_group_add_actions (window->action_save,
-                                  action_entry_save,
-                                  G_N_ELEMENTS (action_entry_save),
-                                  window);
+    /* Exactly the image that was asked about, even if another one is shown now */
+    if (gtk_alert_dialog_choose_finish (GTK_ALERT_DIALOG (dialog), result, NULL) == 1)
+        delete_image (question->window, question->image);
+    restart_slideshow_timeout (question->window);
 
-    gtk_ui_manager_insert_action_group (window->ui_mngr,
-                                        window->action_save, 0);
+    g_object_unref (question->window);
+    g_object_unref (question->image);
+    g_free (question);
+}
 
-    window->action_properties = gtk_action_group_new("MenuActionProperties");
+static void
+ask_delete (VnrWindow *window)
+{
+    VnrImage *image = get_current_image (window);
+    DeleteQuestion *question;
+    GtkAlertDialog *dialog;
+    char *name;
 
-
-    gtk_action_group_set_translation_domain (window->action_properties,
-                                             GETTEXT_PACKAGE);
-
-    gtk_action_group_add_toggle_actions (window->action_properties,
-                                  toggle_entry_properties,
-                                  G_N_ELEMENTS (toggle_entry_properties),
-                                  window);
-
-    gtk_ui_manager_insert_action_group (window->ui_mngr,
-                                        window->action_properties, 0);
-
-    window->actions_static_image = gtk_action_group_new("MenuActionsStaticImage");
-
-
-    gtk_action_group_set_translation_domain (window->actions_static_image,
-                                             GETTEXT_PACKAGE);
-
-    gtk_action_group_add_actions (window->actions_static_image,
-                                  action_entries_static_image,
-                                  G_N_ELEMENTS (action_entries_static_image),
-                                  window);
-
-    gtk_ui_manager_insert_action_group (window->ui_mngr,
-                                        window->actions_static_image, 0);
-
-
-    window->actions_image = gtk_action_group_new("MenuActionsImage");
-
-
-    gtk_action_group_set_translation_domain (window->actions_image,
-                                             GETTEXT_PACKAGE);
-
-    gtk_action_group_add_actions (window->actions_image,
-                                  action_entries_image,
-                                  G_N_ELEMENTS (action_entries_image),
-                                  window);
-    gtk_action_group_add_toggle_actions (window->actions_image,
-                                         toggle_entries_image,
-                                         G_N_ELEMENTS (toggle_entries_image),
-                                         window);
-
-    gtk_ui_manager_insert_action_group (window->ui_mngr,
-                                        window->actions_image, 0);
-    /**********/
-    window->actions_bars = gtk_action_group_new("MenuActionsBars");
-
-
-    gtk_action_group_set_translation_domain (window->actions_bars,
-                                              GETTEXT_PACKAGE);
-
-    gtk_action_group_add_toggle_actions (window->actions_bars,
-                                         toggle_entries_window,
-                                         G_N_ELEMENTS (toggle_entries_window),
-                                         window);
-
-    gtk_ui_manager_insert_action_group (window->ui_mngr,
-                                        window->actions_bars, 0);
-
-    /*****************/
-    window->actions_collection = gtk_action_group_new("MenuActionsCollection");
-
-
-    gtk_action_group_set_translation_domain (window->actions_collection,
-                                             GETTEXT_PACKAGE);
-
-    gtk_action_group_add_actions (window->actions_collection,
-                                  action_entries_collection,
-                                  G_N_ELEMENTS (action_entries_collection),
-                                  window);
-    gtk_action_group_add_toggle_actions (window->actions_collection,
-                                         toggle_entries_collection,
-                                         G_N_ELEMENTS (toggle_entries_collection),
-                                         window);
-
-    gtk_ui_manager_insert_action_group (window->ui_mngr,
-                                        window->actions_collection, 0);
-
-    if (!gtk_ui_manager_add_ui_from_string (window->ui_mngr,
-                                            ui_definition, -1,
-                                            &error)) {
-            g_error ("building menus failed: %s\n", error->message);
-            g_error_free (error);
+    if (!image)
+        return;
+    if (!vnr_prefs_get ()->confirm_delete)
+    {
+        g_object_ref (image);
+        delete_image (window, image);
+        g_object_unref (image);
+        return;
     }
 
-    window->action_wallpaper = gtk_action_group_new("ActionWallpaper");
+    g_clear_handle_id (&window->slideshow_source, g_source_remove);
 
-    gtk_action_group_set_translation_domain (window->action_wallpaper,
-                                             GETTEXT_PACKAGE);
+    question = g_new (DeleteQuestion, 1);
+    question->window = g_object_ref (window);
+    question->image = g_object_ref (image);
 
-    gtk_action_group_add_actions (window->action_wallpaper,
-                                  action_entry_wallpaper,
-                                  G_N_ELEMENTS (action_entry_wallpaper),
-                                  window);
+    name = g_filename_display_basename (image->path);
+    /* I18N: The '%s' is replaced with the name of the file to be deleted. */
+    dialog = gtk_alert_dialog_new (_("Are you sure you want to\n"
+                                     "permanently delete \"%s\"?"), name);
+    gtk_alert_dialog_set_detail (dialog, _("If you delete an item, it will be permanently lost."));
+    gtk_alert_dialog_set_buttons (dialog, (const char *[]) {
+                                      g_dgettext ("gtk40", "_Cancel"), _("_Delete"), NULL });
+    gtk_alert_dialog_set_cancel_button (dialog, 0);
+    gtk_alert_dialog_set_default_button (dialog, 1);
+    gtk_alert_dialog_choose (dialog, GTK_WINDOW (window), NULL, delete_response_cb, question);
+    g_object_unref (dialog);
+    g_free (name);
+}
 
-    gtk_ui_manager_insert_action_group (window->ui_mngr,
-                                        window->action_wallpaper, 0);
+/*************************************************************/
+/***** Menus and dialogs *************************************/
+/*************************************************************/
 
-    if (!gtk_ui_manager_add_ui_from_string (window->ui_mngr,
-                                            ui_definition_wallpaper, -1,
-                                            &error)) {
-            g_error ("building menus failed: %s\n", error->message);
-            g_error_free (error);
+/* Lists the applications for the current image in a menu that is about to open */
+static void
+fill_open_with (VnrWindow *window, GMenu *menu)
+{
+    GList *apps = NULL;
+
+    g_menu_remove_all (menu);
+
+    if (window->image)
+    {
+        GFile *file = g_file_new_for_path (window->image->path);
+        GFileInfo *info = g_file_query_info (file, G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE,
+                                             G_FILE_QUERY_INFO_NONE, NULL, NULL);
+
+        if (info && g_file_info_get_content_type (info))
+            apps = g_app_info_get_all_for_type (g_file_info_get_content_type (info));
+        g_clear_object (&info);
+        g_object_unref (file);
     }
-    gtk_action_group_set_sensitive(window->action_wallpaper, FALSE);
 
-    gtk_action_group_set_sensitive(window->actions_collection, FALSE);
-    gtk_action_group_set_sensitive(window->actions_image, FALSE);
-    gtk_action_group_set_sensitive(window->actions_static_image, FALSE);
-    gtk_action_group_set_sensitive(window->action_save, FALSE);
-    gtk_action_group_set_sensitive(window->actions_bars, TRUE);
+    for (GList *it = apps; it; it = it->next)
+    {
+        const char *id = g_app_info_get_id (it->data);
+        GMenuItem *item;
 
-    /* Continue with layout */
+        /* Not this application itself */
+        if (!id || g_str_equal (id, APP_ID ".desktop") || g_str_equal (id, "viewnior.desktop"))
+            continue;
 
-    window->layout = gtk_vbox_new(FALSE,0);
-    gtk_container_add (GTK_CONTAINER (window), window->layout);
-    gtk_widget_show(window->layout);
+        item = g_menu_item_new (g_app_info_get_name (it->data), NULL);
+        g_menu_item_set_action_and_target (item, "win.open-with", "s", id);
+        if (g_app_info_get_icon (it->data))
+            g_menu_item_set_icon (item, g_app_info_get_icon (it->data));
+        g_menu_append_item (menu, item);
+        g_object_unref (item);
+    }
+    g_list_free_full (apps, g_object_unref);
+}
 
-    window->menus = gtk_vbox_new(FALSE,0);
-    gtk_box_pack_start (GTK_BOX (window->layout), window->menus, FALSE,FALSE,0);
+static void
+update_open_with (VnrWindow *window)
+{
+    if (window->menu_bar)
+        fill_open_with (window, g_object_get_data (G_OBJECT (window->menu_bar), "open-with"));
+}
 
-    window->menu_bar = gtk_ui_manager_get_widget (window->ui_mngr, "/MainMenu");
-    g_assert(GTK_IS_WIDGET(window->menu_bar));
-    gtk_box_pack_start (GTK_BOX (window->menus), window->menu_bar, FALSE,FALSE,0);
+static GtkWidget *
+create_menu (const char *name, const char *open_with)
+{
+    GtkBuilder *builder = gtk_builder_new_from_resource (RESOURCE_PATH "/menus.ui");
+    GtkWidget *menu = gtk_popover_menu_new_from_model_full (
+        G_MENU_MODEL (gtk_builder_get_object (builder, name)), GTK_POPOVER_MENU_NESTED);
 
-    window->properties_button = gtk_ui_manager_get_widget (window->ui_mngr, "/Toolbar/Properties");
-    g_assert(GTK_IS_WIDGET(window->properties_button));
+    /* Kept alive by the menu it is in */
+    g_object_set_data (G_OBJECT (menu), "open-with",
+                       gtk_builder_get_object (builder, open_with));
+    g_object_unref (builder);
+    return menu;
+}
 
-    window->button_menu = gtk_ui_manager_get_widget (window->ui_mngr, "/ButtonMenu");
-    g_assert(GTK_IS_WIDGET(window->button_menu));
-    gtk_menu_attach_to_widget (GTK_MENU(window->button_menu), GTK_WIDGET(window->properties_button), NULL);
+/* Called every time before the menu button opens its menu */
+static void
+menu_button_cb (GtkMenuButton *button, gpointer data)
+{
+    GtkPopover *menu = gtk_menu_button_get_popover (button);
 
-    window->toolbar = gtk_ui_manager_get_widget (window->ui_mngr, "/Toolbar");
-    g_assert(GTK_IS_WIDGET(window->toolbar));
-    gtk_toolbar_set_style(GTK_TOOLBAR(window->toolbar), GTK_TOOLBAR_ICONS);
-    g_object_set(G_OBJECT(window->toolbar), "show-arrow", FALSE, NULL);
-    gtk_toolbar_insert (GTK_TOOLBAR (window->toolbar),
-                        GTK_TOOL_ITEM(get_fs_controls(window)), -1);
-    gtk_box_pack_start (GTK_BOX (window->menus), window->toolbar, FALSE,FALSE,0);
+    if (!menu)
+    {
+        menu = GTK_POPOVER (create_menu ("button-menu", "open-with-2"));
+        gtk_menu_button_set_popover (button, GTK_WIDGET (menu));
+    }
+    fill_open_with (data, g_object_get_data (G_OBJECT (menu), "open-with"));
+}
 
-    window->popup_menu = gtk_ui_manager_get_widget (window->ui_mngr, "/PopupMenu");
-    g_assert(GTK_IS_WIDGET(window->popup_menu));
+static void
+show_context_menu (VnrWindow *window, double x, double y)
+{
+    if (!window->context_menu)
+    {
+        window->context_menu = create_menu ("context-menu", "open-with-3");
+        gtk_popover_set_has_arrow (GTK_POPOVER (window->context_menu), FALSE);
+        gtk_widget_set_halign (window->context_menu, GTK_ALIGN_START);
+        /* Not in the view, as that has no layout manager to place it */
+        gtk_widget_set_parent (window->context_menu, window->overlay);
+    }
+    fill_open_with (window, g_object_get_data (G_OBJECT (window->context_menu), "open-with"));
+    gtk_popover_set_pointing_to (GTK_POPOVER (window->context_menu),
+                                 &(GdkRectangle) { x, y, 1, 1 });
+    gtk_popover_popup (GTK_POPOVER (window->context_menu));
+}
 
-    gtk_ui_manager_ensure_update (window->ui_mngr);
-    gtk_widget_show_all(window->menus);
+static void
+navigator_button_cb (GtkMenuButton *button, gpointer data)
+{
+    VnrWindow *window = data;
+    GtkWidget *popover;
 
-    gtk_widget_hide(get_fs_controls(window));
+    if (gtk_menu_button_get_popover (button))
+        return;
+    popover = gtk_popover_new ();
+    gtk_popover_set_child (GTK_POPOVER (popover), uni_nav_new (get_view (window), 150, TRUE));
+    gtk_menu_button_set_popover (button, popover);
+}
 
-    // Apply menu bar preference
-    action = gtk_action_group_get_action (window->actions_bars,
-                                          "ViewMenuBar");
-    if(!window->prefs->show_menu_bar)
-        gtk_widget_hide (window->menu_bar);
+static void
+files_chosen_cb (GObject *dialog, GAsyncResult *result, gpointer data)
+{
+    VnrWindow *window = data;
+    gboolean folders = GPOINTER_TO_INT (g_object_get_data (dialog, "folders"));
+    GListModel *model = folders
+        ? gtk_file_dialog_select_multiple_folders_finish (GTK_FILE_DIALOG (dialog), result, NULL)
+        : gtk_file_dialog_open_multiple_finish (GTK_FILE_DIALOG (dialog), result, NULL);
+
+    if (model)
+    {
+        GSList *files = NULL;
+
+        for (guint i = 0; i < g_list_model_get_n_items (model); i++)
+            files = g_slist_prepend (files, g_list_model_get_item (model, i));
+        open_files (window, files);
+        g_slist_free_full (files, g_object_unref);
+        g_object_unref (model);
+    }
+    g_object_unref (window);
+}
+
+static void
+choose_files (VnrWindow *window, gboolean folders)
+{
+    GtkFileDialog *dialog = gtk_file_dialog_new ();
+    VnrFile *current = get_file (window);
+
+    gtk_file_dialog_set_modal (dialog, FALSE);
+    gtk_file_dialog_set_title (dialog, folders ? _("Open Folder") : _("Open Image"));
+    g_object_set_data (G_OBJECT (dialog), "folders", GINT_TO_POINTER (folders));
+
+    if (current)
+    {
+        char *dirname = g_path_get_dirname (current->path);
+        GFile *folder = g_file_new_for_path (dirname);
+
+        gtk_file_dialog_set_initial_folder (dialog, folder);
+        g_object_unref (folder);
+        g_free (dirname);
+    }
+
+    if (folders)
+        gtk_file_dialog_select_multiple_folders (dialog, GTK_WINDOW (window), NULL,
+                                                 files_chosen_cb, g_object_ref (window));
     else
-        gtk_toggle_action_set_active (GTK_TOGGLE_ACTION (action), TRUE);
+    {
+        GListStore *filters = g_list_store_new (GTK_TYPE_FILE_FILTER);
+        GtkFileFilter *images = gtk_file_filter_new ();
+        GtkFileFilter *all = gtk_file_filter_new ();
 
+        gtk_file_filter_set_name (images, _("All Images"));
+        gtk_file_filter_add_pixbuf_formats (images);
+        gtk_file_filter_add_mime_type (images, "image/vnd.microsoft.icon");
+        gtk_file_filter_set_name (all, _("All Files"));
+        gtk_file_filter_add_pattern (all, "*");
+        g_list_store_append (filters, images);
+        g_list_store_append (filters, all);
+        gtk_file_dialog_set_filters (dialog, G_LIST_MODEL (filters));
+        g_object_unref (images);
+        g_object_unref (all);
+        g_object_unref (filters);
 
-    // Apply toolbar preference
-    action = gtk_action_group_get_action (window->actions_bars,
-                                          "ViewToolbar");
-    if(!window->prefs->show_toolbar)
-        gtk_widget_hide (window->toolbar);
-    else
-        gtk_toggle_action_set_active (GTK_TOGGLE_ACTION (action), TRUE);
+        gtk_file_dialog_open_multiple (dialog, GTK_WINDOW (window), NULL,
+                                       files_chosen_cb, g_object_ref (window));
+    }
+    g_object_unref (dialog);
+}
 
-    // Apply auto-resize preference
-    action = gtk_action_group_get_action (window->actions_image,
-                                          "ViewResizeWindow");
+static void
+show_about (VnrWindow *window)
+{
+    const char *authors[] = {
+        "Siyan Panayotov <contact@siyanpanayotov.com>",
+        "Björn Lindqvist (GtkImageView)",
+        NULL
+    };
+    const char *artists[] = { "Siyan Panayotov", NULL };
+    const char *porters[] = { "Gabriel-p https://github.com/Gabriel-p", NULL };
+    char *comments = g_strdup_printf ("%s\n%s", _("Elegant Image Viewer"),
+                                      _("Unofficial GTK 4 port, 2026"));
+    GtkWidget *dialog = g_object_new (GTK_TYPE_ABOUT_DIALOG,
+                                      "transient-for", window,
+                                      "modal", TRUE,
+                                      "program-name", "Viewnior",
+                                      "version", VERSION,
+                                      "copyright", "Copyright © 2009-2018 Siyan Panayotov",
+                                      "comments", comments,
+                                      "authors", authors,
+                                      "artists", artists,
+                                      "logo-icon-name", "viewnior",
+                                      "license-type", GTK_LICENSE_GPL_3_0,
+                                      "website", "https://github.com/Gabriel-p/Viewnior",
+                                      "translator-credits", _("translator-credits"),
+                                      NULL);
 
-    if(window->prefs->auto_resize)
-        gtk_toggle_action_set_active (GTK_TOGGLE_ACTION (action), TRUE);
-
-    window->msg_area = vnr_message_area_new();
-    VNR_MESSAGE_AREA(window->msg_area)->vnr_win = window;
-    gtk_box_pack_start (GTK_BOX (window->layout), window->msg_area, FALSE,FALSE,0);
-    gtk_widget_show(GTK_WIDGET (window->msg_area));
-
-    window->view = uni_anim_view_new ();
-    gtk_widget_set_can_focus(window->view, TRUE);
-    window->scroll_view = uni_scroll_win_new (UNI_IMAGE_VIEW (window->view));
-
-
-    window->statusbar = gtk_statusbar_new();
-    gtk_statusbar_set_has_resize_grip(GTK_STATUSBAR(window->statusbar), FALSE);
-    gtk_box_pack_end (GTK_BOX (window->layout), window->statusbar, FALSE,FALSE,0);
-
-    // Apply statusbar preference
-    action = gtk_action_group_get_action (window->actions_bars,
-                                          "ViewStatusbar");
-    if(!window->prefs->show_statusbar)
-        gtk_widget_hide (window->statusbar);
-    else
-        gtk_toggle_action_set_active (GTK_TOGGLE_ACTION (action), TRUE);
-
-
-    // Apply scrollbar preference
-    action = gtk_action_group_get_action (window->actions_bars,
-                                          "ViewScrollbar");
-    uni_scroll_win_set_show_scrollbar (UNI_SCROLL_WIN (window->scroll_view), window->prefs->show_scrollbar);
-    gtk_toggle_action_set_active (GTK_TOGGLE_ACTION (action), window->prefs->show_scrollbar);
-
-    gtk_box_pack_end (GTK_BOX (window->layout), window->scroll_view, TRUE,TRUE,0);
-    gtk_widget_show_all(GTK_WIDGET (window->scroll_view));
-
-    gtk_widget_grab_focus(window->view);
-
-    // Initialize slideshow timeout
-    window->ss_timeout = window->prefs->slideshow_timeout;
-
-    /* Care for Properties dialog */
-    window->props_dlg = vnr_properties_dialog_new(window,
-                             gtk_action_group_get_action (window->actions_collection,
-                                                          "GoNext"),
-                             gtk_action_group_get_action (window->actions_collection,
-                                                          "GoPrevious"));
-
-    vnr_window_apply_preferences(window);
-
-    vnr_window_set_drag(window);
-
-    g_signal_connect (G_OBJECT (window), "destroy",
-                      G_CALLBACK (window_destroy_cb), NULL);
-
-    g_signal_connect (G_OBJECT (window), "realize",
-                      G_CALLBACK (window_realize_cb), NULL);
-
-    g_signal_connect (G_OBJECT (window), "window-state-event",
-                      G_CALLBACK (window_change_state_cb), NULL);
-
-    g_signal_connect (G_OBJECT (window->view), "zoom_changed",
-                      G_CALLBACK (zoom_changed_cb), window);
-
-    g_signal_connect (G_OBJECT (window->view), "drag-data-get",
-                      G_CALLBACK (window_drag_begin_cb), window);
-
-    g_signal_connect (G_OBJECT (window->button_menu), "hide",
-                      G_CALLBACK(vnr_window_cmd_main_menu_hidden), window);
-
-    gtk_window_add_accel_group (GTK_WINDOW (window),
-                gtk_ui_manager_get_accel_group (window->ui_mngr));
-
-     vnr_window_load_accel_map();
+    gtk_about_dialog_add_credit_section (GTK_ABOUT_DIALOG (dialog), _("GTK 4 port by"), porters);
+    gtk_window_present (GTK_WINDOW (dialog));
+    g_free (comments);
 }
 
 /*************************************************************/
 /***** Actions ***********************************************/
 /*************************************************************/
-gboolean
-vnr_window_open (VnrWindow * window, gboolean fit_to_screen)
+
+#define ACTION(name, code) \
+static void \
+name ## _action (GSimpleAction *action, GVariant *parameter, gpointer data) \
+{ \
+    VnrWindow *window = data; \
+    code; \
+}
+
+ACTION (open, choose_files (window, FALSE))
+ACTION (open_dir, choose_files (window, TRUE))
+ACTION (save, save_image (window))
+ACTION (reload, reload_image (window))
+ACTION (close, gtk_window_close (GTK_WINDOW (window)))
+ACTION (delete, ask_delete (window))
+ACTION (preferences, vnr_prefs_show_dialog (GTK_WINDOW (window)))
+ACTION (about, show_about (window))
+ACTION (zoom_in, uni_image_view_set_zoom (get_view (window),
+            uni_image_view_get_zoom (get_view (window)) * UNI_ZOOM_STEP))
+ACTION (zoom_out, uni_image_view_set_zoom (get_view (window),
+            uni_image_view_get_zoom (get_view (window)) / UNI_ZOOM_STEP))
+ACTION (zoom_normal, uni_image_view_set_zoom (get_view (window), 1.0))
+ACTION (zoom_fit, uni_image_view_set_fitting (get_view (window), UNI_FITTING_FULL))
+ACTION (rotate_cw, transform_image (window, VNR_ROTATE_CW))
+ACTION (rotate_ccw, transform_image (window, VNR_ROTATE_CCW))
+ACTION (flip_vertical, transform_image (window, VNR_FLIP_VERTICAL))
+ACTION (flip_horizontal, transform_image (window, VNR_FLIP_HORIZONTAL))
+ACTION (crop, crop_image (window))
+ACTION (next, go_next (window))
+ACTION (previous, go_previous (window))
+ACTION (first, go_to (window, 0))
+ACTION (last, go_to (window, window->files->len - 1))
+ACTION (fullscreen, toggle_fullscreen (window))
+ACTION (slideshow, set_mode (window, window->mode == MODE_SLIDESHOW ? MODE_NORMAL
+                                                                    : MODE_SLIDESHOW))
+
+static void
+properties_action (GSimpleAction *action, GVariant *parameter, gpointer data)
 {
-    VnrFile *file;
-    GdkPixbufAnimation *pixbuf;
-    GdkPixbufFormat *format;
-    UniFittingMode last_fit_mode;
-    GError *error = NULL;
+    VnrWindow *window = data;
 
-    if(window->file_list == NULL)
-        return FALSE;
+    if (!window->properties)
+        window->properties = vnr_properties_dialog_new (GTK_WINDOW (window), get_view (window));
+    vnr_properties_dialog_update (VNR_PROPERTIES_DIALOG (window->properties), window->image);
+    gtk_window_present (GTK_WINDOW (window->properties));
+}
 
-    file = VNR_FILE(window->file_list->data);
+static void
+open_with_action (GSimpleAction *action, GVariant *parameter, gpointer data)
+{
+    VnrWindow *window = data;
+    const char *id = g_variant_get_string (parameter, NULL);
+    GList *apps = g_app_info_get_all ();
 
-    update_fs_filename_label(window);
-
-    pixbuf = gdk_pixbuf_animation_new_from_file (file->path, &error);
-
-    if (error != NULL)
+    for (GList *it = apps; it && window->image; it = it->next)
     {
-        vnr_message_area_show(VNR_MESSAGE_AREA (window->msg_area),
-                              TRUE, error->message, TRUE);
+        if (g_strcmp0 (g_app_info_get_id (it->data), id) == 0)
+        {
+            GFile *file = g_file_new_for_path (window->image->path);
+            GList files = { file, NULL, NULL };
+            GdkAppLaunchContext *context =
+                gdk_display_get_app_launch_context (gtk_widget_get_display (GTK_WIDGET (window)));
+            const char *renderer = g_object_get_data (G_OBJECT (g_application_get_default ()),
+                                                      "system-renderer");
+            GError *error = NULL;
 
-        if(gtk_widget_get_visible(window->props_dlg))
-            vnr_properties_dialog_clear(VNR_PROPERTIES_DIALOG(window->props_dlg));
-        return FALSE;
+            if (renderer)
+                g_app_launch_context_setenv (G_APP_LAUNCH_CONTEXT (context),
+                                             "GSK_RENDERER", renderer);
+            else
+                g_app_launch_context_unsetenv (G_APP_LAUNCH_CONTEXT (context), "GSK_RENDERER");
+
+            if (!g_app_info_launch (it->data, &files, G_APP_LAUNCH_CONTEXT (context), &error))
+            {
+                vnr_message_area_show_error (get_message_area (window), error->message);
+                g_error_free (error);
+            }
+            g_object_unref (context);
+            g_object_unref (file);
+            break;
+        }
     }
+    g_list_free_full (apps, g_object_unref);
+}
 
-    if(vnr_message_area_is_visible(VNR_MESSAGE_AREA(window->msg_area)))
+/* Actions that switch a preference */
+static void
+toggle_action (GSimpleAction *action, GVariant *parameter, gpointer data)
+{
+    VnrWindow *window = data;
+    VnrPrefs *prefs = vnr_prefs_get ();
+    const char *name = g_action_get_name (G_ACTION (action));
+    gboolean *value = g_str_equal (name, "menu-bar") ? &prefs->show_menu_bar
+                    : g_str_equal (name, "toolbar") ? &prefs->show_toolbar
+                    : g_str_equal (name, "scrollbar") ? &prefs->show_scrollbar
+                    : g_str_equal (name, "statusbar") ? &prefs->show_statusbar
+                    : &prefs->auto_resize;
+
+    *value = !*value;
+    vnr_prefs_save ();
+    vnr_window_apply_preferences_to_all ();
+    if (value != &prefs->auto_resize)
+        update_bars (window);
+    else if (*value)
+        resize_to_image (window);
+}
+
+static const GActionEntry actions[] = {
+    { "open", open_action },
+    { "open-dir", open_dir_action },
+    { "open-with", open_with_action, "s" },
+    { "save", save_action },
+    { "reload", reload_action },
+    { "properties", properties_action },
+    { "close", close_action },
+    { "delete", delete_action },
+    { "preferences", preferences_action },
+    { "menu-bar", toggle_action, NULL, "false" },
+    { "toolbar", toggle_action, NULL, "false" },
+    { "scrollbar", toggle_action, NULL, "false" },
+    { "statusbar", toggle_action, NULL, "false" },
+    { "auto-resize", toggle_action, NULL, "false" },
+    { "zoom-in", zoom_in_action },
+    { "zoom-out", zoom_out_action },
+    { "zoom-normal", zoom_normal_action },
+    { "zoom-fit", zoom_fit_action },
+    { "fullscreen", fullscreen_action, NULL, "false" },
+    { "slideshow", slideshow_action, NULL, "false" },
+    { "flip-vertical", flip_vertical_action },
+    { "flip-horizontal", flip_horizontal_action },
+    { "rotate-cw", rotate_cw_action },
+    { "rotate-ccw", rotate_ccw_action },
+    { "crop", crop_action },
+    { "next", next_action },
+    { "previous", previous_action },
+    { "first", first_action },
+    { "last", last_action },
+    { "about", about_action },
+};
+
+/*************************************************************/
+/***** Mouse and keyboard ************************************/
+/*************************************************************/
+
+static gboolean
+scroll_with_key (VnrWindow *window, guint keyval, gboolean page)
+{
+    int width = gtk_widget_get_width (window->view);
+    int height = gtk_widget_get_height (window->view);
+    double x = page ? width / 2 : 20, y = page ? height / 2 : 20;
+
+    switch (keyval)
     {
-        vnr_message_area_hide(VNR_MESSAGE_AREA(window->msg_area));
+        case GDK_KEY_Left:  x = -x; y = 0; break;
+        case GDK_KEY_Right:         y = 0; break;
+        case GDK_KEY_Up:    y = -y; x = 0; break;
+        case GDK_KEY_Down:          x = 0; break;
     }
-
-    gtk_action_group_set_sensitive(window->actions_image, TRUE);
-    gtk_action_group_set_sensitive(window->action_wallpaper, TRUE);
-
-    format = gdk_pixbuf_get_file_info (file->path, NULL, NULL);
-
-    g_free(window->writable_format_name);
-    if(gdk_pixbuf_format_is_writable (format))
-        window->writable_format_name = gdk_pixbuf_format_get_name (format);
-    else
-        window->writable_format_name = NULL;
-
-    vnr_tools_apply_embedded_orientation (&pixbuf);
-    window->current_image_width = gdk_pixbuf_animation_get_width (pixbuf);
-    window->current_image_height = gdk_pixbuf_animation_get_height (pixbuf);
-    window->modifications = 0;
-
-    if(fit_to_screen)
-    {
-        gint img_h, img_w;          /* Width and Height of the pixbuf */
-
-        img_w = window->current_image_width;
-        img_h = window->current_image_height;
-
-        vnr_tools_fit_to_size (&img_w, &img_h, window->max_width, window->max_height);
-
-        gtk_window_resize (GTK_WINDOW (window), img_w, img_h + get_top_widgets_height(window));
-    }
-
-    last_fit_mode = UNI_IMAGE_VIEW(window->view)->fitting;
-
-    /* Return TRUE if the image is static */
-    if ( uni_anim_view_set_anim (UNI_ANIM_VIEW (window->view), pixbuf) )
-        gtk_action_group_set_sensitive(window->actions_static_image, TRUE);
-    else
-        gtk_action_group_set_sensitive(window->actions_static_image, FALSE);
-
-    if(window->mode != VNR_WINDOW_MODE_NORMAL && window->prefs->fit_on_fullscreen)
-    {
-        uni_image_view_set_zoom_mode (UNI_IMAGE_VIEW(window->view), VNR_PREFS_ZOOM_FIT);
-    }
-    else if(window->prefs->zoom == VNR_PREFS_ZOOM_LAST_USED )
-    {
-        uni_image_view_set_fitting (UNI_IMAGE_VIEW(window->view), last_fit_mode);
-        zoom_changed_cb(UNI_IMAGE_VIEW(window->view), window);
-    }
-    else
-    {
-        uni_image_view_set_zoom_mode (UNI_IMAGE_VIEW(window->view), window->prefs->zoom);
-    }
-
-    if ( window->prefs->auto_resize ) {
-        vnr_window_cmd_resize(NULL, window);
-    }
-
-    if(gtk_widget_get_visible(window->props_dlg))
-        vnr_properties_dialog_update(VNR_PROPERTIES_DIALOG(window->props_dlg));
-
-    vnr_window_update_openwith_menu (window);
-
-    g_object_unref(pixbuf);
+    uni_image_view_scroll_by (get_view (window), x, y);
     return TRUE;
 }
 
-void
-vnr_window_open_from_list(VnrWindow *window, GSList *uri_list)
+/* Handles keys in the view first, and then those no other widget has used */
+static gboolean
+key_pressed_cb (GtkEventControllerKey *controller, guint keyval, guint keycode,
+                GdkModifierType state, VnrWindow *window)
 {
-    GList *file_list = NULL;
-    GError *error = NULL;
+    gboolean in_view = gtk_widget_has_focus (window->view);
+    const char *action = NULL;
 
-    if (g_slist_length(uri_list) == 1)
+    if (state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SUPER_MASK))
+        return GDK_EVENT_PROPAGATE;
+
+    switch (keyval)
     {
-        vnr_file_load_single_uri (uri_list->data, &file_list, window->prefs->show_hidden, &error);
-    }
-    else
-    {
-        vnr_file_load_uri_list (uri_list, &file_list, window->prefs->show_hidden, &error);
+        case GDK_KEY_Left:
+        case GDK_KEY_Up:
+        case GDK_KEY_Right:
+        case GDK_KEY_Down:
+            if (!in_view)
+                return GDK_EVENT_PROPAGATE;
+            if (!uni_image_view_fits (get_view (window)))
+                return scroll_with_key (window, keyval, state & GDK_SHIFT_MASK);
+            action = keyval == GDK_KEY_Left || keyval == GDK_KEY_Up ? "previous" : "next";
+            break;
+        case GDK_KEY_space:
+            if (!in_view)
+                return GDK_EVENT_PROPAGATE;
+            action = "next";
+            break;
+        case GDK_KEY_Page_Down:   action = "next"; break;
+        case GDK_KEY_Page_Up:
+        case GDK_KEY_BackSpace:   action = "previous"; break;
+        case GDK_KEY_Home:        action = "first"; break;
+        case GDK_KEY_End:         action = "last"; break;
+        case GDK_KEY_Delete:
+        case GDK_KEY_KP_Delete:   action = "delete"; break;
+        case GDK_KEY_h:           action = "flip-horizontal"; break;
+        case GDK_KEY_v:           action = "flip-vertical"; break;
+        case GDK_KEY_c:           action = "crop"; break;
+        case GDK_KEY_plus:
+        case GDK_KEY_equal:
+        case GDK_KEY_KP_Add:      action = "zoom-in"; break;
+        case GDK_KEY_minus:
+        case GDK_KEY_KP_Subtract: action = "zoom-out"; break;
+        case GDK_KEY_f:
+        case GDK_KEY_0:
+        case GDK_KEY_KP_0:        action = "zoom-fit"; break;
+        case GDK_KEY_1:
+        case GDK_KEY_KP_1:        action = "zoom-normal"; break;
+        case GDK_KEY_2:
+        case GDK_KEY_KP_2:
+            uni_image_view_set_zoom (get_view (window), 2.0);
+            return GDK_EVENT_STOP;
+        case GDK_KEY_3:
+        case GDK_KEY_KP_3:
+            uni_image_view_set_zoom (get_view (window), 3.0);
+            return GDK_EVENT_STOP;
+        case GDK_KEY_p:
+            uni_image_view_toggle_running (get_view (window));
+            return GDK_EVENT_STOP;
+        case GDK_KEY_j:
+            uni_image_view_step (get_view (window));
+            return GDK_EVENT_STOP;
+        case GDK_KEY_Escape:
+        case GDK_KEY_q:
+            if (window->mode != MODE_NORMAL)
+                set_mode (window, MODE_NORMAL);
+            else
+                gtk_window_close (GTK_WINDOW (window));
+            return GDK_EVENT_STOP;
+        default:
+            return GDK_EVENT_PROPAGATE;
     }
 
-    if(error != NULL && file_list != NULL)
-    {
-        vnr_window_close(window);
-        gtk_action_group_set_sensitive(window->actions_collection, FALSE);
-        deny_slideshow(window);
-        vnr_message_area_show(VNR_MESSAGE_AREA (window->msg_area),
-                              TRUE, error->message, TRUE);
+    g_action_group_activate_action (G_ACTION_GROUP (window), action, NULL);
+    return GDK_EVENT_STOP;
+}
 
-        vnr_window_set_list(window, file_list, TRUE);
-    }
-    else if(error != NULL)
-    {
-        vnr_window_close(window);
-        deny_slideshow(window);
-        vnr_message_area_show(VNR_MESSAGE_AREA (window->msg_area),
-                              TRUE, error->message, TRUE);
-    }
-    else if(file_list == NULL)
-    {
-        vnr_window_close(window);
-        gtk_action_group_set_sensitive(window->actions_collection, FALSE);
-        deny_slideshow(window);
-        vnr_message_area_show(VNR_MESSAGE_AREA (window->msg_area), TRUE,
-                              _("The given locations contain no images."),
-                              TRUE);
-    }
-    else
-    {
-        vnr_window_set_list(window, file_list, TRUE);
-        if(!window->cursor_is_hidden)
-            gdk_window_set_cursor(gtk_widget_get_window(GTK_WIDGET(window)),
-                                  gdk_cursor_new(GDK_WATCH));
-        /* This makes the cursor show NOW */
-        gdk_flush();
+static void
+click_cb (GtkGestureClick *gesture, int n_press, double x, double y, VnrWindow *window)
+{
+    UniImageView *view = get_view (window);
+    UniFittingMode fitting = uni_image_view_get_fitting (view);
+    graphene_point_t point;
 
-        vnr_window_close(window);
-        vnr_window_open(window, FALSE);
-        if(!window->cursor_is_hidden)
-            gdk_window_set_cursor(gtk_widget_get_window(GTK_WIDGET(window)),
-                                  gdk_cursor_new(GDK_LEFT_PTR));
+    gtk_widget_grab_focus (window->view);
+
+    switch (gtk_gesture_single_get_current_button (GTK_GESTURE_SINGLE (gesture)))
+    {
+        case GDK_BUTTON_PRIMARY:
+            if (n_press != 2)
+                return;
+            switch (vnr_prefs_get ()->behavior_click)
+            {
+                case VNR_PREFS_CLICK_FULLSCREEN:
+                    toggle_fullscreen (window);
+                    break;
+                case VNR_PREFS_CLICK_NEXT:
+                    if (x < gtk_widget_get_width (window->view) / 2.0)
+                        go_previous (window);
+                    else
+                        go_next (window);
+                    break;
+                default:
+                    if (fitting == UNI_FITTING_FULL
+                        || (fitting == UNI_FITTING_NORMAL && uni_image_view_get_zoom (view) != 1.0))
+                        uni_image_view_set_zoom_at (view, 1.0, x, y);
+                    else
+                        uni_image_view_set_fitting (view, UNI_FITTING_FULL);
+            }
+            break;
+        case GDK_BUTTON_SECONDARY:
+            if (gtk_widget_compute_point (window->view, window->overlay,
+                                          &GRAPHENE_POINT_INIT (x, y), &point))
+                show_context_menu (window, point.x, point.y);
+            break;
+        case 8:
+            go_previous (window);
+            break;
+        case 9:
+            go_next (window);
+            break;
     }
 }
 
-void
-vnr_window_close(VnrWindow *window)
+static gboolean
+scroll_cb (GtkEventControllerScroll *controller, double dx, double dy, VnrWindow *window)
 {
+    GtkEventController *base = GTK_EVENT_CONTROLLER (controller);
+    GdkModifierType state = gtk_event_controller_get_current_event_state (base);
+    int wheel = vnr_prefs_get ()->behavior_wheel;
+    gboolean sideways = fabs (dx) > fabs (dy);
+    gboolean zoom;
+    double steps = sideways ? dx : dy;
+
+    if (state & GDK_CONTROL_MASK)
+        wheel = VNR_PREFS_WHEEL_ZOOM;
+    if (wheel == VNR_PREFS_WHEEL_SCROLL)
+        return GDK_EVENT_PROPAGATE;     /* to the scrolled window */
+
+    if (gtk_event_controller_scroll_get_unit (controller) == GDK_SCROLL_UNIT_SURFACE)
+        steps /= PIXELS_PER_WHEEL_STEP;
+
+    /* The other direction, and Shift, do the respective other thing */
+    zoom = wheel == VNR_PREFS_WHEEL_ZOOM;
+    if (sideways || (state & GDK_SHIFT_MASK))
+        zoom = !zoom;
+
+    if (zoom)
+    {
+        double x = gtk_widget_get_width (window->view) / 2.0;
+        double y = gtk_widget_get_height (window->view) / 2.0;
+        GdkEvent *event = gtk_event_controller_get_current_event (base);
+        graphene_point_t point;
+        double native_x, native_y;
+
+        if (event && gdk_event_get_position (event, &x, &y))
+        {
+            gtk_native_get_surface_transform (GTK_NATIVE (window), &native_x, &native_y);
+            if (gtk_widget_compute_point (GTK_WIDGET (window), window->view,
+                                          &GRAPHENE_POINT_INIT (x - native_x, y - native_y),
+                                          &point))
+            {
+                x = point.x;
+                y = point.y;
+            }
+        }
+        uni_image_view_set_zoom_at (get_view (window),
+                                    uni_image_view_get_zoom (get_view (window))
+                                        * pow (UNI_ZOOM_STEP, -steps), x, y);
+        return GDK_EVENT_STOP;
+    }
+
+    /* Touchpads send many small movements */
+    window->wheel_steps += steps;
+    if (window->wheel_steps >= 1)
+        go_next (window);
+    else if (window->wheel_steps <= -1)
+        go_previous (window);
+    if (fabs (window->wheel_steps) >= 1)
+        window->wheel_steps = 0;
+    return GDK_EVENT_STOP;
+}
+
+static void
+pinch_begin_cb (GtkGesture *gesture, GdkEventSequence *sequence, VnrWindow *window)
+{
+    window->pinch_zoom = uni_image_view_get_zoom (get_view (window));
+}
+
+static void
+pinch_cb (GtkGestureZoom *gesture, double factor, VnrWindow *window)
+{
+    double x, y;
+
+    if (gtk_gesture_get_bounding_box_center (GTK_GESTURE (gesture), &x, &y))
+        uni_image_view_set_zoom_at (get_view (window), window->pinch_zoom * factor, x, y);
+}
+
+/* Dragging an image that is fully visible drags its file */
+static GdkContentProvider *
+drag_prepare_cb (GtkDragSource *source, double x, double y, VnrWindow *window)
+{
+    GdkContentProvider *provider;
+    GdkFileList *list;
+    GFile *file;
+
+    if (!window->image || window->image->error || !uni_image_view_fits (get_view (window)))
+        return NULL;
+
+    file = g_file_new_for_path (window->image->path);
+    list = gdk_file_list_new_from_array (&file, 1);
+    provider = gdk_content_provider_new_typed (GDK_TYPE_FILE_LIST, list);
+    g_boxed_free (GDK_TYPE_FILE_LIST, list);
+    g_object_unref (file);
+    return provider;
+}
+
+static gboolean
+drop_accept_cb (GtkDropTarget *target, GdkDrop *drop, gpointer data)
+{
+    /* Nothing that was dragged from here */
+    return !gdk_drop_get_drag (drop)
+           && gdk_content_formats_contain_gtype (gdk_drop_get_formats (drop),
+                                                 GDK_TYPE_FILE_LIST);
+}
+
+static gboolean
+drop_cb (GtkDropTarget *target, const GValue *value, double x, double y, VnrWindow *window)
+{
+    GSList *files = g_value_get_boxed (value);  /* this is what a GdkFileList is */
+
+    if (!files)
+        return FALSE;
+    open_files (window, files);
+    return TRUE;
+}
+
+/*************************************************************/
+/***** Stuff that deals with the type ************************/
+/*************************************************************/
+
+static void
+vnr_window_dispose (GObject *object)
+{
+    VnrWindow *window = VNR_WINDOW (object);
+
+    if (window->listing)
+        g_cancellable_cancel (window->listing);
+    g_clear_object (&window->listing);
+
+    if (window->pending)
+        g_signal_handlers_disconnect_by_func (window->pending, image_loaded_cb, window);
+    g_clear_object (&window->pending);
+
+    g_clear_handle_id (&window->present_source, g_source_remove);
+    g_clear_handle_id (&window->busy_source, g_source_remove);
+    g_clear_handle_id (&window->slideshow_source, g_source_remove);
+    g_clear_handle_id (&window->autohide_source, g_source_remove);
+    g_clear_handle_id (&window->update_source, g_source_remove);
+    g_clear_handle_id (&window->next_source, g_source_remove);
+    g_clear_handle_id (&window->preload_source, g_source_remove);
+    if (window->view)
+        g_signal_handlers_disconnect_by_data (window->view, window);
+    window->view = NULL;
+    g_clear_pointer (&window->context_menu, gtk_widget_unparent);
+
+    G_OBJECT_CLASS (vnr_window_parent_class)->dispose (object);
+}
+
+static void
+vnr_window_finalize (GObject *object)
+{
+    VnrWindow *window = VNR_WINDOW (object);
+
+    g_clear_object (&window->image);
+    g_ptr_array_unref (window->cache);
+    g_ptr_array_unref (window->files);
+    g_free (window->format);
+    G_OBJECT_CLASS (vnr_window_parent_class)->finalize (object);
+}
+
+static void
+vnr_window_class_init (VnrWindowClass *klass)
+{
+    G_OBJECT_CLASS (klass)->dispose = vnr_window_dispose;
+    G_OBJECT_CLASS (klass)->finalize = vnr_window_finalize;
+}
+
+static void
+add_tool (VnrWindow *window, const char *icon, const char *tooltip, const char *action)
+{
+    GtkWidget *button;
+
+    if (!icon)
+    {
+        gtk_box_append (GTK_BOX (window->toolbar),
+                        gtk_separator_new (GTK_ORIENTATION_VERTICAL));
+        return;
+    }
+    button = gtk_button_new_from_icon_name (icon);
+    gtk_button_set_has_frame (GTK_BUTTON (button), FALSE);
+    gtk_widget_set_tooltip_text (button, tooltip);
+    gtk_widget_set_focus_on_click (button, FALSE);
+    gtk_actionable_set_action_name (GTK_ACTIONABLE (button), action);
+    gtk_box_append (GTK_BOX (window->toolbar), button);
+}
+
+static void
+build_toolbar (VnrWindow *window)
+{
+    GtkWidget *spacer = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
+
+    window->toolbar = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_add_css_class (window->toolbar, "viewer-toolbar");
+    gtk_widget_set_valign (window->toolbar, GTK_ALIGN_START);
+
+    add_tool (window, "go-previous-symbolic",
+              _("Go to the previous image of the collection"), "win.previous");
+    add_tool (window, "go-next-symbolic",
+              _("Go to the next image of the collection"), "win.next");
+    add_tool (window, NULL, NULL, NULL);
+    add_tool (window, "zoom-in-symbolic", _("Enlarge the image"), "win.zoom-in");
+    add_tool (window, "zoom-out-symbolic", _("Shrink the image"), "win.zoom-out");
+    add_tool (window, "zoom-original-symbolic",
+              _("Show the image at its normal size"), "win.zoom-normal");
+    add_tool (window, "zoom-fit-best-symbolic", _("Fit the image to the window"), "win.zoom-fit");
+    add_tool (window, NULL, NULL, NULL);
+    add_tool (window, "object-rotate-left-symbolic",
+              _("Rotate image anti-clockwise"), "win.rotate-ccw");
+    add_tool (window, "object-rotate-right-symbolic",
+              _("Rotate image clockwise"), "win.rotate-cw");
+
+    gtk_widget_set_hexpand (spacer, TRUE);
+    gtk_box_append (GTK_BOX (window->toolbar), spacer);
+
+    window->menu_button = gtk_menu_button_new ();
+    gtk_menu_button_set_icon_name (GTK_MENU_BUTTON (window->menu_button), "open-menu-symbolic");
+    gtk_menu_button_set_has_frame (GTK_MENU_BUTTON (window->menu_button), FALSE);
+    gtk_menu_button_set_create_popup_func (GTK_MENU_BUTTON (window->menu_button),
+                                           menu_button_cb, window, NULL);
+    gtk_widget_set_focus_on_click (window->menu_button, FALSE);
+    gtk_box_append (GTK_BOX (window->toolbar), window->menu_button);
+}
+
+static void
+add_controllers (VnrWindow *window)
+{
+    GtkEventController *controller;
+    GtkGesture *gesture;
+    GtkWidget *key_widgets[] = { window->view, GTK_WIDGET (window) };
+
+    for (guint i = 0; i < G_N_ELEMENTS (key_widgets); i++)
+    {
+        controller = gtk_event_controller_key_new ();
+        g_signal_connect (controller, "key-pressed", G_CALLBACK (key_pressed_cb), window);
+        gtk_widget_add_controller (key_widgets[i], controller);
+    }
+
+    gesture = gtk_gesture_click_new ();
+    gtk_gesture_single_set_button (GTK_GESTURE_SINGLE (gesture), 0);
+    g_signal_connect (gesture, "pressed", G_CALLBACK (click_cb), window);
+    gtk_widget_add_controller (window->view, GTK_EVENT_CONTROLLER (gesture));
+
+    controller = gtk_event_controller_scroll_new (GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
+    g_signal_connect (controller, "scroll", G_CALLBACK (scroll_cb), window);
+    gtk_widget_add_controller (window->view, controller);
+
+    gesture = gtk_gesture_zoom_new ();
+    g_signal_connect (gesture, "begin", G_CALLBACK (pinch_begin_cb), window);
+    g_signal_connect (gesture, "scale-changed", G_CALLBACK (pinch_cb), window);
+    gtk_widget_add_controller (window->view, GTK_EVENT_CONTROLLER (gesture));
+
+    controller = GTK_EVENT_CONTROLLER (gtk_drag_source_new ());
+    g_signal_connect (controller, "prepare", G_CALLBACK (drag_prepare_cb), window);
+    gtk_widget_add_controller (window->view, controller);
+
+    controller = GTK_EVENT_CONTROLLER (gtk_drop_target_new (GDK_TYPE_FILE_LIST, GDK_ACTION_COPY));
+    g_signal_connect (controller, "accept", G_CALLBACK (drop_accept_cb), NULL);
+    g_signal_connect (controller, "drop", G_CALLBACK (drop_cb), window);
+    gtk_widget_add_controller (GTK_WIDGET (window), controller);
+
+    controller = gtk_event_controller_motion_new ();
+    g_signal_connect (controller, "motion", G_CALLBACK (motion_cb), window);
+    gtk_widget_add_controller (window->overlay, controller);
+}
+
+static void
+vnr_window_init (VnrWindow *window)
+{
+    window->files = vnr_file_list_new ();
+    window->cache = g_ptr_array_new_with_free_func (g_object_unref);
+
+    g_action_map_add_action_entries (G_ACTION_MAP (window), actions,
+                                     G_N_ELEMENTS (actions), window);
+
     gtk_window_set_title (GTK_WINDOW (window), "Viewnior");
-    uni_anim_view_set_anim (UNI_ANIM_VIEW (window->view), NULL);
-    gtk_action_group_set_sensitive(window->actions_image, FALSE);
-    gtk_action_group_set_sensitive(window->action_wallpaper, FALSE);
-    gtk_action_group_set_sensitive(window->actions_static_image, FALSE);
+    gtk_window_set_icon_name (GTK_WINDOW (window), "viewnior");
+    gtk_window_set_default_size (GTK_WINDOW (window), 480, 300);
+
+    window->layout = gtk_box_new (GTK_ORIENTATION_VERTICAL, 0);
+    gtk_window_set_child (GTK_WINDOW (window), window->layout);
+
+    build_toolbar (window);
+    gtk_box_append (GTK_BOX (window->layout), window->toolbar);
+
+    window->message_area = vnr_message_area_new ();
+    gtk_box_append (GTK_BOX (window->layout), window->message_area);
+
+    window->view = uni_image_view_new ();
+    window->scrolled = gtk_scrolled_window_new ();
+    gtk_scrolled_window_set_child (GTK_SCROLLED_WINDOW (window->scrolled), window->view);
+    gtk_scrolled_window_set_propagate_natural_width (GTK_SCROLLED_WINDOW (window->scrolled), TRUE);
+    gtk_scrolled_window_set_propagate_natural_height (GTK_SCROLLED_WINDOW (window->scrolled), TRUE);
+    g_signal_connect_swapped (window->view, "view-changed", G_CALLBACK (queue_update), window);
+
+    window->overlay = gtk_overlay_new ();
+    gtk_widget_set_vexpand (window->overlay, TRUE);
+    gtk_overlay_set_child (GTK_OVERLAY (window->overlay), window->scrolled);
+    gtk_box_append (GTK_BOX (window->layout), window->overlay);
+
+    window->nav_button = gtk_menu_button_new ();
+    gtk_menu_button_set_icon_name (GTK_MENU_BUTTON (window->nav_button), "view-restore-symbolic");
+    gtk_menu_button_set_direction (GTK_MENU_BUTTON (window->nav_button), GTK_ARROW_UP);
+    gtk_menu_button_set_create_popup_func (GTK_MENU_BUTTON (window->nav_button),
+                                           navigator_button_cb, window, NULL);
+    gtk_widget_add_css_class (window->nav_button, "osd");
+    gtk_widget_add_css_class (window->nav_button, "navigator-button");
+    gtk_widget_set_halign (window->nav_button, GTK_ALIGN_END);
+    gtk_widget_set_valign (window->nav_button, GTK_ALIGN_END);
+    gtk_widget_set_focus_on_click (window->nav_button, FALSE);
+    gtk_widget_set_visible (window->nav_button, FALSE);
+    gtk_overlay_add_overlay (GTK_OVERLAY (window->overlay), window->nav_button);
+
+    window->statusbar = gtk_label_new (NULL);
+    gtk_label_set_xalign (GTK_LABEL (window->statusbar), 0);
+    gtk_label_set_ellipsize (GTK_LABEL (window->statusbar), PANGO_ELLIPSIZE_END);
+    gtk_widget_add_css_class (window->statusbar, "viewer-statusbar");
+    gtk_box_append (GTK_BOX (window->layout), window->statusbar);
+
+    add_controllers (window);
+    apply_preferences (window);
+    update_bars (window);
+    update_actions (window);
+
+    g_signal_connect (window, "notify::fullscreened", G_CALLBACK (fullscreened_cb), NULL);
+    g_signal_connect (window, "notify::maximized", G_CALLBACK (maximized_cb), NULL);
+}
+
+GtkWidget *
+vnr_window_new (GtkApplication *app)
+{
+    return g_object_new (VNR_TYPE_WINDOW, "application", app, NULL);
 }
 
 void
-vnr_window_set_list (VnrWindow *window, GList *list, gboolean free_current)
+vnr_window_start (VnrWindow *window, GStrv paths, VnrImage *preloaded,
+                  gboolean fullscreen, gboolean slideshow)
 {
-    if (free_current == TRUE && window->file_list != NULL)
-        g_list_free (window->file_list);
-    if (g_list_length(g_list_first(list)) > 1)
+    if (vnr_prefs_get ()->start_maximized)
+        gtk_window_maximize (GTK_WINDOW (window));
+
+    if (!paths || !paths[0])
     {
-        gtk_action_group_set_sensitive(window->actions_collection, TRUE);
-        allow_slideshow(window);
-    }
-    else
-    {
-        gtk_action_group_set_sensitive(window->actions_collection, FALSE);
-        deny_slideshow(window);
-    }
-    window->file_list = list;
-}
-
-gboolean
-vnr_window_next (VnrWindow *window, gboolean rem_timeout){
-    GList *next;
-
-    /* Don't reload current image
-     * if the list contains only one (or no) image */
-    if (g_list_length(g_list_first(window->file_list)) <2)
-        return FALSE;
-
-    if(window->mode == VNR_WINDOW_MODE_SLIDESHOW && rem_timeout)
-        g_source_remove (window->ss_source_tag);
-
-    next = g_list_next(window->file_list);
-    if(next == NULL)
-    {
-        next = g_list_first(window->file_list);
+        present (window);
+        return;
     }
 
-    window->file_list = next;
+    if (preloaded)
+        g_ptr_array_add (window->cache, g_object_ref (preloaded));
 
-    if(!window->cursor_is_hidden)
-        gdk_window_set_cursor(gtk_widget_get_window(GTK_WIDGET(window)),
-                              gdk_cursor_new(GDK_WATCH));
-    /* This makes the cursor show NOW */
-    gdk_flush();
-
-    vnr_window_open(window, FALSE);
-    if(!window->cursor_is_hidden)
-        gdk_window_set_cursor(gtk_widget_get_window(GTK_WIDGET(window)),
-                              gdk_cursor_new(GDK_LEFT_PTR));
-
-    if(window->mode == VNR_WINDOW_MODE_SLIDESHOW && rem_timeout)
-        window->ss_source_tag = g_timeout_add_seconds (window->ss_timeout,
-                                                       (GSourceFunc)next_image_src,
-                                                       window);
-
-    return TRUE;
-}
-
-gboolean
-vnr_window_prev (VnrWindow *window){
-    GList *prev;
-
-    /* Don't reload current image
-     * if the list contains only one (or no) image */
-    if (g_list_length(g_list_first(window->file_list)) <2)
-        return FALSE;
-
-    if(window->mode == VNR_WINDOW_MODE_SLIDESHOW)
-        g_source_remove (window->ss_source_tag);
-
-    prev = g_list_previous(window->file_list);
-    if(prev == NULL)
-    {
-        prev = g_list_last(window->file_list);
-    }
-
-    window->file_list = prev;
-
-    if(!window->cursor_is_hidden)
-        gdk_window_set_cursor(gtk_widget_get_window(GTK_WIDGET(window)),
-                              gdk_cursor_new(GDK_WATCH));
-    /* This makes the cursor show NOW */
-    gdk_flush();
-
-    vnr_window_open(window, FALSE);
-    if(!window->cursor_is_hidden)
-        gdk_window_set_cursor(gtk_widget_get_window(GTK_WIDGET(window)),
-                              gdk_cursor_new(GDK_LEFT_PTR));
-
-    if(window->mode == VNR_WINDOW_MODE_SLIDESHOW)
-        window->ss_source_tag = g_timeout_add_seconds (window->ss_timeout,
-                                                       (GSourceFunc)next_image_src,
-                                                       window);
-
-    return TRUE;
-}
-
-gboolean
-vnr_window_first (VnrWindow *window){
-    GList *prev;
-
-    prev = g_list_first(window->file_list);
-
-    if(vnr_message_area_is_critical(VNR_MESSAGE_AREA(window->msg_area)))
-    {
-        vnr_message_area_hide(VNR_MESSAGE_AREA(window->msg_area));
-    }
-
-    window->file_list = prev;
-
-    if(!window->cursor_is_hidden)
-        gdk_window_set_cursor(gtk_widget_get_window(GTK_WIDGET(window)),
-                              gdk_cursor_new(GDK_WATCH));
-    /* This makes the cursor show NOW */
-    gdk_flush();
-
-    vnr_window_open(window, FALSE);
-    if(!window->cursor_is_hidden)
-        gdk_window_set_cursor(gtk_widget_get_window(GTK_WIDGET(window)),
-                              gdk_cursor_new(GDK_LEFT_PTR));
-    return TRUE;
-}
-
-gboolean
-vnr_window_last (VnrWindow *window){
-    GList *prev;
-
-    prev = g_list_last(window->file_list);
-
-    if(vnr_message_area_is_critical(VNR_MESSAGE_AREA(window->msg_area)))
-    {
-        vnr_message_area_hide(VNR_MESSAGE_AREA(window->msg_area));
-    }
-
-    window->file_list = prev;
-
-    if(!window->cursor_is_hidden)
-        gdk_window_set_cursor(gtk_widget_get_window(GTK_WIDGET(window)),
-                              gdk_cursor_new(GDK_WATCH));
-    /* This makes the cursor show NOW */
-    gdk_flush();
-
-    vnr_window_open(window, FALSE);
-    if(!window->cursor_is_hidden)
-        gdk_window_set_cursor(gtk_widget_get_window(GTK_WIDGET(window)),
-                              gdk_cursor_new(GDK_LEFT_PTR));
-    return TRUE;
-}
-
-void
-vnr_window_apply_preferences (VnrWindow *window)
-{
-    if ( window->prefs->dark_background ) {
-        GdkColor color;
-        gdk_color_parse(DARK_BACKGROUND_COLOR, &color);
-        gtk_widget_modify_bg(window->view, GTK_STATE_NORMAL, &color);
-    }
-
-    if(window->prefs->smooth_images && UNI_IMAGE_VIEW(window->view)->interp != GDK_INTERP_BILINEAR)
-    {
-        UNI_IMAGE_VIEW(window->view)->interp = GDK_INTERP_BILINEAR;
-        gtk_widget_queue_draw(window->view);
-    }
-    else if(!window->prefs->smooth_images && UNI_IMAGE_VIEW(window->view)->interp != GDK_INTERP_NEAREST)
-    {
-        UNI_IMAGE_VIEW(window->view)->interp = GDK_INTERP_NEAREST;
-        gtk_widget_queue_draw(window->view);
-    }
-
-
-    if(gtk_spin_button_get_value_as_int (GTK_SPIN_BUTTON(window->ss_timeout_widget)) != window->prefs->slideshow_timeout)
-    {
-        gtk_spin_button_set_value(GTK_SPIN_BUTTON(window->ss_timeout_widget), (gdouble) window->prefs->slideshow_timeout);
-    }
-}
-
-void
-vnr_window_toggle_fullscreen (VnrWindow *window)
-{
-    gboolean fullscreen;
-
-    fullscreen = (window->mode == VNR_WINDOW_MODE_NORMAL)?TRUE:FALSE;
-
-    if (fullscreen)
-        vnr_window_fullscreen (window);
-    else
-        vnr_window_unfullscreen (window);
+    window->present_source = g_timeout_add (PRESENT_TIMEOUT, present_timeout_cb, window);
+    window->start_slideshow = slideshow;
+    if (fullscreen || slideshow)
+        set_mode (window, MODE_FULLSCREEN);
+    open_paths (window, paths);
 }

@@ -35,10 +35,6 @@ msgstr "تفضيلات فيونيور"
 msgid "Open new image in: "
 msgstr "فتح الصورة الجديدة في : "
 
-#: ../data/vnr-preferences-dialog.ui.h:3
-msgid "Desktop: "
-msgstr "سطح المكتب "
-
 #: ../data/vnr-preferences-dialog.ui.h:4
 msgid "Smooth images when zoomed"
 msgstr "تنعيم الصورة عندما تُكبّر"
@@ -394,14 +390,6 @@ msgstr "_خصائص"
 #: ../src/vnr-window.c:1753
 msgid "Properties"
 msgstr "الخصائص"
-
-#: ../src/vnr-window.c:1758
-msgid "Set as _Wallpaper"
-msgstr "تعيين ك_خلفية"
-
-#: ../src/vnr-window.c:1759
-msgid "Set the selected image as the desktop background"
-msgstr "ضبط الصورة المحددة كخلفية سطح المكتب"
 
 #: ../src/vnr-window.c:1764
 msgid "Open _With"

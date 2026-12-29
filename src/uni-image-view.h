@@ -23,101 +23,47 @@
 #ifndef __UNI_IMAGE_VIEW_H__
 #define __UNI_IMAGE_VIEW_H__
 
-#include <gdk/gdk.h>
 #include <gtk/gtk.h>
 
-#include "vnr-prefs.h"
-
 G_BEGIN_DECLS
-#define UNI_TYPE_IMAGE_VIEW             (uni_image_view_get_type ())
-#define UNI_IMAGE_VIEW(obj)             (G_TYPE_CHECK_INSTANCE_CAST ((obj), UNI_TYPE_IMAGE_VIEW, UniImageView))
-#define UNI_IMAGE_VIEW_CLASS(klass)     (G_TYPE_CHECK_CLASS_CAST ((klass), UNI_TYPE_IMAGE_VIEW, UniImageViewClass))
-#define UNI_IS_IMAGE_VIEW(obj)          (G_TYPE_CHECK_INSTANCE_TYPE ((obj), UNI_TYPE_IMAGE_VIEW))
-#define UNI_IS_IMAGE_VIEW_CLASS(klass)  (G_TYPE_CHECK_CLASS_TYPE ((klass), UNI_TYPE_IMAGE_VIEW))
-#define UNI_IMAGE_VIEW_GET_CLASS(obj)   (G_TYPE_INSTANCE_GET_CLASS ((obj), UNI_TYPE_IMAGE_VIEW, UniImageViewClass))
-typedef struct _UniImageView UniImageView;
-typedef struct _UniImageViewClass UniImageViewClass;
+
+#define UNI_ZOOM_MIN 0.02
+#define UNI_ZOOM_MAX 20.0
+#define UNI_ZOOM_STEP 1.1
 
 typedef enum {
-    UNI_FITTING_NONE, /* Fitting disabled */
+    UNI_FITTING_NONE,   /* Fitting disabled */
     UNI_FITTING_NORMAL, /* Fitting enabled. Max zoom: 1x */
-    UNI_FITTING_FULL, /* Fitting enabled. Max zoom: UNI_ZOOM_MAX */
+    UNI_FITTING_FULL,   /* Fitting enabled. Max zoom: UNI_ZOOM_MAX */
 } UniFittingMode;
 
-struct _UniImageView {
-    GtkWidget parent;
+#define UNI_TYPE_IMAGE_VIEW (uni_image_view_get_type ())
+G_DECLARE_FINAL_TYPE (UniImageView, uni_image_view, UNI, IMAGE_VIEW, GtkWidget)
 
-    gboolean is_rendering;
-    GdkInterpType interp;
-    UniFittingMode fitting;
-    GdkPixbuf *pixbuf;
-    gdouble zoom;
-    /* Offset in zoom space coordinates of the image area in the
-     * widget. */
-    gdouble offset_x;
-    gdouble offset_y;
-    gboolean show_cursor;
-    GdkCursor *void_cursor;
-    GtkAdjustment *hadj;
-    GtkAdjustment *vadj;
+GtkWidget     *uni_image_view_new             (void);
 
-    GObject *tool;
-};
+void           uni_image_view_set_texture     (UniImageView *view, GdkTexture *texture);
+void           uni_image_view_set_animation   (UniImageView *view, GdkPixbufAnimation *anim);
+GdkTexture    *uni_image_view_get_texture     (UniImageView *view);
+void           uni_image_view_toggle_running  (UniImageView *view);
+void           uni_image_view_step            (UniImageView *view);
 
-struct _UniImageViewClass {
-    GtkWidgetClass parent_class;
+double         uni_image_view_get_zoom        (UniImageView *view);
+void           uni_image_view_set_zoom        (UniImageView *view, double zoom);
+void           uni_image_view_set_zoom_at     (UniImageView *view, double zoom, double x, double y);
+UniFittingMode uni_image_view_get_fitting     (UniImageView *view);
+void           uni_image_view_set_fitting     (UniImageView *view, UniFittingMode fitting);
 
-    /* Keybinding signals. */
-    void (*set_zoom)    (UniImageView * view, gdouble zoom);
-    void (*zoom_in)     (UniImageView * view);
-    void (*zoom_out)    (UniImageView * view);
+gboolean       uni_image_view_fits            (UniImageView *view);
+void           uni_image_view_scroll_by       (UniImageView *view, double dx, double dy);
+void           uni_image_view_get_viewport    (UniImageView *view, graphene_rect_t *part);
+void           uni_image_view_center_on       (UniImageView *view, double x, double y);
 
-    void (*set_fitting) (UniImageView * view, UniFittingMode fitting);
-    void (*scroll)      (UniImageView * view,
-                         GtkScrollType xscroll, GtkScrollType yscroll);
+void           uni_image_view_set_smooth      (UniImageView *view, gboolean smooth);
+void           uni_image_view_set_background  (UniImageView *view, const GdkRGBA *color);
+void           uni_image_view_request_size    (UniImageView *view, int max_width, int max_height);
+double         uni_image_view_get_scale       (UniImageView *view);
 
-    /* Non-keybinding signals. */
-    void (*set_scroll_adjustments) (UniImageView * view,
-                                    GtkAdjustment * hadj,
-                                    GtkAdjustment * vadj);
-
-    void (*pixbuf_changed)          (UniImageView * view);
-};
-
-GType   uni_image_view_get_type (void) G_GNUC_CONST;
-
-/* Constructors */
-GtkWidget*  uni_image_view_new  (void);
-
-/* Read-only properties */
-gboolean    uni_image_view_get_viewport     (UniImageView * view,
-                                             GdkRectangle * rect);
-
-gboolean    uni_image_view_get_draw_rect    (UniImageView * view,
-                                             GdkRectangle * rect);
-
-/* Write-only properties */
-void        uni_image_view_set_offset       (UniImageView * view,
-                                             gdouble x, gdouble y,
-                                             gboolean invalidate);
-
-/* Read-write properties */
-void        uni_image_view_set_fitting  (UniImageView * view,
-                                         UniFittingMode fitting);
-
-GdkPixbuf*  uni_image_view_get_pixbuf   (UniImageView * view);
-void        uni_image_view_set_pixbuf   (UniImageView * view,
-                                         GdkPixbuf * pixbuf,
-                                         gboolean reset_fit);
-
-void        uni_image_view_set_zoom      (UniImageView * view, gdouble zoom);
-void        uni_image_view_set_zoom_mode (UniImageView * view, VnrPrefsZoom mode);
-
-/* Actions */
-void        uni_image_view_zoom_in      (UniImageView * view);
-void        uni_image_view_zoom_out     (UniImageView * view);
-void        uni_image_view_damage_pixels(UniImageView * view,
-                                         GdkRectangle * rect);
 
 G_END_DECLS
 #endif /* __UNI_IMAGE_VIEW_H__ */

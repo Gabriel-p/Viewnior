@@ -1,5 +1,7 @@
 # Viewnior - Fast and elegant image viewer
 
+> **This is an unofficial GTK 4 port of [Viewnior](https://github.com/hellosiyan/Viewnior)**, made by [Gabriel-p](https://github.com/Gabriel-p) in December 2026 from version 1.8. The original was written by Siyan Panayotov, who is not involved in this version. See [NEWS](NEWS) for what has changed.
+
 This is Viewnior, an image viewer program. Created to be simple, fast and elegant. Its minimalistic interface provides more screenspace for your images. Among its features are:
 
   * Fullscreen & Slideshow
@@ -7,31 +9,40 @@ This is Viewnior, an image viewer program. Created to be simple, fast and elegan
   * Animation support
   * Browse only selected images
   * Navigation window
-  * Set image as wallpaper (Gnome 2, Gnome 3, XFCE, MATE, Cinnamon, LXDE, FluxBox, Nitrogen, Puppylinux)
   * EXIF and IPTC metadata
   * Simple interface
   * Configurable mouse actions
 
-Most of the Viewnior's sources handling image viewing are adopted from the GtkImageView library by Björn Lindqvist. The files were cleaned up and modified, so that unused functionalities were removed (GtkImageToolSelector, GtkImageToolPainter, GtkZooms). Prefixes were changed from gtk_ to uni_ for clarity.
+The code that shows images (`src/uni-*`) descends from the GtkImageView library by Björn Lindqvist. It was rewritten for GTK 4.
 
 ## Requirements
 
-This package requires the following modules to be installed: glib, GTK+, gio, shared-mime-info.
+  * GTK 4.12 or later
+  * gdk-pixbuf 2.40 or later (its loaders decide which image formats can be opened)
+  * Exiv2 0.27 or later
+  * To build: Meson 0.62 or later, Ninja, a C and a C++17 compiler, gettext
 
-You can get these packages from your favorite GNOME FTP mirror or at <http://download.gnome.org/sources> or from other sources where GNOME packages are distributed. shared-mime-info can be downloaded from the freedesktop.org website.
+On Debian and Ubuntu:
+
+    sudo apt install build-essential meson gettext desktop-file-utils libgtk-4-dev libexiv2-dev
 
 ## Installation
 
-Find your distro on the [Downloads page](https://siyanpanayotov.com/project/viewnior/download). Or [install from source](https://siyanpanayotov.com/project/viewnior/download#source-code).
+    meson setup builddir --buildtype=release --prefix=/usr/local
+    ninja -C builddir
+    meson test -C builddir
+    sudo ninja -C builddir install
+
+To install for yourself only, use `--prefix=$HOME/.local` and leave out `sudo`.
+
+## Drawing
+
+Viewnior draws on the CPU, because for an image viewer that starts faster and takes less memory than using the graphics card. Only if a monitor has more than about 4 million pixels, it leaves the choice to GTK. To choose yourself, set the environment variable `VIEWNIOR_RENDERER` to a value that GTK accepts for `GSK_RENDERER`, such as `gl`, `ngl`, `vulkan` or `cairo`.
 
 ## How to report issues
 
-Please report any issues you find: <https://github.com/hellosiyan/Viewnior/issues>.
+Please report any issues you find: <https://github.com/Gabriel-p/Viewnior/issues>.
 
 ## License
 
 This program is released under the terms of the [GNU General Public License](https://opensource.org/licenses/gpl-3.0.html).
-
-object-rotate-left.png, object-rotate-right.png are taken from Elementary icon theme by ~DanRabbit (under GPL). object-flip-horizontal.png, object-flip-vertical.png are taken from Gnome icon theme (under GPL).
-
-*Last Edited - 28 April 2018*
