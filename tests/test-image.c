@@ -21,10 +21,12 @@
 #include <glib/gstdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <webp/decode.h>
 
 #include "vnr-file.h"
 #include "uni-texture.h"
 #include "vnr-image.h"
+#include "vnr-webp.h"
 #include "uni-exiv2.hpp"
 
 static char *dir;
@@ -319,6 +321,216 @@ test_save_keeps_metadata (void)
 }
 
 static void
+save_webp (GdkPixbuf *pixbuf, const char *path)
+{
+    char *data;
+    gsize length;
+
+    /* As long as there is no file to go by, this is lossless */
+    g_remove (path);
+    g_assert_true (vnr_webp_save (pixbuf, path, 0, &data, &length, NULL));
+    g_assert_true (g_file_set_contents (path, data, length, NULL));
+    g_free (data);
+}
+
+static void
+append_chunk (GByteArray *out, const char *name, const guchar *data, guint32 length)
+{
+    guint32 size = GUINT32_TO_LE (length);
+
+    g_byte_array_append (out, (const guchar *) name, 4);
+    g_byte_array_append (out, (const guchar *) &size, 4);
+    g_byte_array_append (out, data, length);
+    if (length & 1)
+        g_byte_array_append (out, (const guchar *) "", 1);
+}
+
+/* The size at its start is all that is right about this colour profile */
+static const guchar icc[132] = { 0, 0, 0, 132, 'k', 'e', 'e', 'p' };
+
+/* Adds the same EXIF block as add_exif() and a colour profile to a simple WebP
+ * file */
+static void
+add_webp_metadata (const char *path, int width, int height, int orientation, gboolean alpha)
+{
+    const guchar exif[] = {
+        'M', 'M', 0, 42, 0, 0, 0, 8,
+        0, 2,
+        0x01, 0x0e, 0, 2, 0, 0, 0, 12, 0, 0, 0, 38,
+        0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, orientation, 0, 0,
+        0, 0, 0, 0,
+        'k', 'e', 'e', 'p', ' ', 't', 'h', 'i', 's', '!', '!', 0
+    };
+    const guchar header[] = { 0x28 | (alpha ? 0x10 : 0), 0, 0, 0,
+                              width - 1, 0, 0, height - 1, 0, 0 };
+    GByteArray *out = g_byte_array_new ();
+    guint32 size;
+    char *data;
+    gsize length;
+
+    g_assert_true (g_file_get_contents (path, &data, &length, NULL));
+    g_byte_array_append (out, (guchar *) data, 12);
+    append_chunk (out, "VP8X", header, sizeof header);
+    append_chunk (out, "ICCP", icc, sizeof icc);
+    g_byte_array_append (out, (guchar *) data + 12, length - 12);
+    append_chunk (out, "EXIF", exif, sizeof exif);
+    size = GUINT32_TO_LE (out->len - 8);
+    memcpy (out->data + 4, &size, 4);
+    g_assert_true (g_file_set_contents (path, (char *) out->data, out->len, NULL));
+    g_byte_array_unref (out);
+    g_free (data);
+}
+
+/* A lossless file has to stay exactly the same, except for what was edited */
+static void
+test_webp_lossless (void)
+{
+    char *path = g_build_filename (dir, "lossless.webp", NULL);
+
+    for (int alpha = 0; alpha < 2; alpha++)
+        for (int orientation = 1; orientation <= 8; orientation++)
+        {
+            GdkPixbuf *source = make_pixbuf (alpha, 70, 45), *expected, *turned;
+            char number[2] = { '0' + orientation, 0 };
+            VnrImage *image, *reloaded;
+            char *data;
+            gsize length;
+            int found = 0;
+
+            save_webp (source, path);
+            add_webp_metadata (path, 70, 45, orientation, alpha);
+            gdk_pixbuf_set_option (source, "orientation", number);
+            expected = gdk_pixbuf_apply_embedded_orientation (source);
+
+            image = load (path);
+            g_assert_no_error (image->error);
+            assert_same_pixels (image->pixbuf, expected);
+            g_assert_false (vnr_image_is_modified (image));
+
+            g_assert_true (vnr_image_transform (image, VNR_ROTATE_CW));
+            save (image);
+            turned = gdk_pixbuf_rotate_simple (expected, GDK_PIXBUF_ROTATE_CLOCKWISE);
+            reloaded = load (path);
+            g_assert_no_error (reloaded->error);
+            assert_same_pixels (reloaded->pixbuf, turned);
+            uni_read_exiv2_map (path, count_description, &found);
+            g_assert_cmpint (found, ==, 1);
+            g_assert_true (g_file_get_contents (path, &data, &length, NULL));
+            g_assert_cmpint (length, >, 38 + sizeof icc);
+            g_assert_cmpmem (data + 38, sizeof icc, icc, sizeof icc);
+            g_free (data);
+
+            g_object_unref (reloaded);
+            g_object_unref (image);
+            g_object_unref (turned);
+            g_object_unref (expected);
+            g_object_unref (source);
+        }
+    g_free (path);
+}
+
+/* A lossy file has to stay one, instead of growing to many times its size. Its
+ * name doesn't have to be right. */
+static void
+test_webp_lossy (void)
+{
+    /* 16 x 16 pixels, red */
+    static const char base64[] =
+        "UklGRkAAAABXRUJQVlA4IDQAAAAwAgCdASoQABAAAMASJaACdLoB+AH4AARoAAD++iGX/3easNN39a3/9aOfron+tHP/WVgA";
+    char *path = g_build_filename (dir, "lossy.jpg", NULL), *format;
+    VnrImage *image, *reloaded;
+    WebPBitstreamFeatures features;
+    const guchar *pixels;
+    guchar *data;
+    char *saved;
+    gsize length;
+
+    data = g_base64_decode (base64, &length);
+    g_assert_true (g_file_set_contents (path, (char *) data, length, NULL));
+    g_free (data);
+
+    image = load (path);
+    g_assert_no_error (image->error);
+    format = vnr_image_get_writable_format (image);
+    g_assert_cmpstr (format, ==, "webp");
+    g_assert_true (vnr_image_crop (image, &(GdkRectangle) { 1, 2, 9, 7 }));
+    save (image);
+
+    g_assert_true (g_file_get_contents (path, &saved, &length, NULL));
+    g_assert_cmpint (WebPGetFeatures ((guchar *) saved, length, &features), ==, VP8_STATUS_OK);
+    g_assert_cmpint (features.format, ==, 1);
+    reloaded = load (path);
+    g_assert_cmpint (gdk_pixbuf_get_width (reloaded->pixbuf), ==, 9);
+    g_assert_cmpint (gdk_pixbuf_get_height (reloaded->pixbuf), ==, 7);
+    pixels = gdk_pixbuf_read_pixels (reloaded->pixbuf);
+    g_assert_cmpint (pixels[0], >, 240);
+    g_assert_cmpint (pixels[1], <, 15);
+
+    g_object_unref (reloaded);
+    g_object_unref (image);
+    g_free (format);
+    g_free (saved);
+    g_free (path);
+}
+
+G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+static void
+test_webp_animation (void)
+{
+    /* Red for 50 ms, green for 5 ms, blue for 70 ms, two times */
+    static const char base64[] =
+        "UklGRrQAAABXRUJQVlA4WAoAAAACAAAABQAAAwAAQU5JTQYAAAAAAAAAAgBBTk1GKAAAAAAAAAAA"
+        "AAUAAAMAADIAAAJWUDhMDwAAAC8FwAAABxD9j/4HIqL/AQBBTk1GKAAAAAAAAAAAAAUAAAMAAAUA"
+        "AABWUDhMDwAAAC8FwAAAB9D/iP4HIqL/AQBBTk1GKAAAAAAAAAAAAAUAAAMAAEYAAABWUDhMDwAA"
+        "AC8FwAAABxDR//4HIqL/AQA=";
+    const int delays[] = { 50, 100, 70 };
+    char *path = g_build_filename (dir, "animation.webp", NULL);
+    GTimeVal time = { 1000, 0 };
+    GdkPixbufAnimationIter *iter;
+    VnrImage *image;
+    guchar *data;
+    gsize length;
+
+    data = g_base64_decode (base64, &length);
+    g_assert_true (g_file_set_contents (path, (char *) data, length, NULL));
+    image = load (path);
+    g_assert_no_error (image->error);
+    g_assert_null (image->pixbuf);
+    g_assert_cmpint (gdk_pixbuf_animation_get_width (image->anim), ==, 6);
+    g_assert_cmpint (gdk_pixbuf_animation_get_height (image->anim), ==, 4);
+
+    iter = gdk_pixbuf_animation_get_iter (image->anim, &time);
+    g_object_unref (image);     /* the iterator has to keep what it needs */
+    for (int i = 0; i < 6; i++)
+    {
+        const guchar *pixels = gdk_pixbuf_read_pixels (gdk_pixbuf_animation_iter_get_pixbuf (iter));
+
+        g_assert_cmpint (gdk_pixbuf_animation_iter_get_delay_time (iter), ==, delays[i % 3]);
+        for (int c = 0; c < 4; c++)
+            g_assert_cmpint (pixels[c], ==, c == i % 3 || c == 3 ? 255 : 0);
+
+        g_time_val_add (&time, (delays[i % 3] - 1) * 1000);
+        g_assert_false (gdk_pixbuf_animation_iter_advance (iter, &time));
+        g_time_val_add (&time, 1000);
+        g_assert_cmpint (gdk_pixbuf_animation_iter_advance (iter, &time), ==, i < 5);
+    }
+    g_assert_cmpint (gdk_pixbuf_animation_iter_get_delay_time (iter), ==, -1);
+    g_object_unref (iter);
+
+    /* No part of the file may be read that isn't there */
+    for (gsize part = 0; part < length; part++)
+    {
+        g_assert_true (g_file_set_contents (path, (char *) data, part, NULL));
+        image = load (path);
+        g_assert_true (image->error || image->pixbuf || image->anim);
+        g_object_unref (image);
+    }
+    g_free (data);
+    g_free (path);
+}
+G_GNUC_END_IGNORE_DEPRECATIONS
+
+static void
 listed_cb (GObject *source, GAsyncResult *result, gpointer data)
 {
     *(GPtrArray **) data = vnr_file_list_finish (result, NULL);
@@ -329,6 +541,7 @@ test_listing (void)
 {
     static const char * const names[] = {
         "img10.png", "img2.PNG", "img1.png", ".hidden.png", "notes.txt", "no-extension",
+        "img3.webp",
     };
     char *folder = g_build_filename (dir, "list", NULL);
     GdkPixbuf *pixbuf = make_pixbuf (FALSE, 4, 4);
@@ -360,8 +573,8 @@ test_listing (void)
             if (file->display_name[0] != '.')
                 g_string_append_printf (found, "%s ", file->display_name);
         }
-        g_assert_cmpstr (found->str, ==, "img1.png img2.PNG img10.png no-extension ");
-        g_assert_cmpint (files->len, ==, 4 + hidden);
+        g_assert_cmpstr (found->str, ==, "img1.png img2.PNG img3.webp img10.png no-extension ");
+        g_assert_cmpint (files->len, ==, 5 + hidden);
         g_string_free (found, TRUE);
         g_ptr_array_unref (files);
     }
@@ -379,6 +592,12 @@ test_errors (void)
     g_object_unref (image);
 
     g_assert_true (g_file_set_contents (path, "this is not a JPEG file", -1, NULL));
+    image = load (path);
+    g_assert_nonnull (image->error);
+    g_assert_null (image->pixbuf);
+    g_object_unref (image);
+
+    g_assert_true (g_file_set_contents (path, "RIFF\x20\0\0\0WEBPVP8 broken", 22, NULL));
     image = load (path);
     g_assert_nonnull (image->error);
     g_assert_null (image->pixbuf);
@@ -416,6 +635,9 @@ main (int argc, char *argv[])
     g_test_add_func ("/image/levels", test_levels);
     g_test_add_func ("/image/crop", test_crop);
     g_test_add_func ("/image/save-keeps-metadata", test_save_keeps_metadata);
+    g_test_add_func ("/image/webp-lossless", test_webp_lossless);
+    g_test_add_func ("/image/webp-lossy", test_webp_lossy);
+    g_test_add_func ("/image/webp-animation", test_webp_animation);
     g_test_add_func ("/image/errors", test_errors);
     g_test_add_func ("/file/listing", test_listing);
 

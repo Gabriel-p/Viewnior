@@ -15,7 +15,7 @@
       Viewnior is a simple and elegant image viewer with a minimal interface that
       provides as much screen real estate as possible to view your images.
       It has a wide range of features, including: fullscreen and slideshow modes,
-      the ability to rotate, flip and crop images, support for animations (GIF),
+      the ability to rotate, flip and crop images, support for animations (GIF, WebP),
       support for reading image metadata, and the ability to configure mouse actions.
     </p>
     <p>This is an unofficial GTK 4 port of Viewnior, whose initial developer is Siyan Panayotov.</p>

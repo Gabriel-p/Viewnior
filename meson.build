@@ -1,5 +1,5 @@
 project('viewnior', 'c', 'cpp',
-  version: '2.1',
+  version: '2.2',
   license: 'GPL-3.0-or-later',
   meson_version: '>= 0.62.0',
   default_options: [
@@ -28,6 +28,9 @@ viewnior_deps = [
   dependency('gtk4', version: '>= 4.12'),
   dependency('gdk-pixbuf-2.0', version: '>= 2.40'),
   dependency('exiv2', version: '>= 0.27'),
+  dependency('libwebp', version: '>= 1.0'),
+  dependency('libwebpdemux', version: '>= 1.0'),
+  dependency('libwebpmux', version: '>= 1.0'),
   meson.get_compiler('c').find_library('m', required: false),
 ]
 

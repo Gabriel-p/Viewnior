@@ -389,10 +389,6 @@ msgstr "_Vlastnosti"
 msgid "Properties"
 msgstr "Vlastnosti"
 
-#: ../src/vnr-window.c:1764
-msgid "Open _With"
-msgstr "Otevřít _s"
-
 #: ../src/vnr-window.c:1765
 msgid "Open the selected image with a different application"
 msgstr "Otevřít vybraný obrázek jinou aplikací"

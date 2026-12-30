@@ -47,6 +47,32 @@
                   </object>
                 </child>
                 <child>
+                  <object class="GtkBox">
+                    <property name="spacing">12</property>
+                    <child>
+                      <object class="GtkLabel">
+                        <property name="label" translatable="yes">Language: </property>
+                        <property name="xalign">0</property>
+                      </object>
+                    </child>
+                    <child>
+                      <object class="GtkDropDown" id="language">
+                        <property name="hexpand">True</property>
+                        <property name="halign">end</property>
+                      </object>
+                    </child>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkLabel" id="language_note">
+                    <property name="label" translatable="yes">The language will change when Viewnior is started again.</property>
+                    <property name="xalign">0</property>
+                    <property name="wrap">True</property>
+                    <property name="max-width-chars">40</property>
+                    <property name="visible">False</property>
+                  </object>
+                </child>
+                <child>
                   <object class="GtkCheckButton" id="smooth_images">
                     <property name="label" translatable="yes">Smooth images when zoomed</property>
                   </object>
@@ -281,6 +307,7 @@
                 </child>
                 <child>
                   <object class="GtkScale" id="jpeg_scale">
+                    <property name="tooltip-text" translatable="yes">Also used for WebP images, unless they are lossless</property>
                     <property name="draw-value">True</property>
                     <property name="value-pos">right</property>
                     <property name="digits">0</property>

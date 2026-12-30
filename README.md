@@ -18,13 +18,14 @@ The code that shows images (`src/uni-*`) descends from the GtkImageView library 
 ## Requirements
 
   * GTK 4.12 or later
-  * gdk-pixbuf 2.40 or later (its loaders decide which image formats can be opened)
+  * gdk-pixbuf 2.40 or later (its loaders decide which image formats can be opened, besides WebP)
   * Exiv2 0.27 or later
+  * libwebp 1.0 or later, with its demux and mux libraries
   * To build: Meson 0.62 or later, Ninja, a C and a C++17 compiler, gettext
 
 On Debian and Ubuntu:
 
-    sudo apt install build-essential meson gettext desktop-file-utils libgtk-4-dev libexiv2-dev
+    sudo apt install build-essential meson gettext desktop-file-utils libgtk-4-dev libexiv2-dev libwebp-dev
 
 ## Installation
 

@@ -385,10 +385,6 @@ msgstr "屬性(_P)"
 msgid "Properties"
 msgstr "屬性"
 
-#: ../src/vnr-window.c:1764
-msgid "Open _With"
-msgstr "以…開啟(_W)"
-
 #: ../src/vnr-window.c:1765
 msgid "Open the selected image with a different application"
 msgstr "使用不同的應用程式開啟選擇的圖片"

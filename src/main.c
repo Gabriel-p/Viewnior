@@ -70,10 +70,14 @@ G_DEFINE_TYPE (VnrApplication, vnr_application, GTK_TYPE_APPLICATION)
  * with up to this many pixels. */
 #define MAX_PIXELS_FOR_CPU (2560 * 1600)
 
-static char *system_renderer;   /* GSK_RENDERER as it was */
+/* The environment variables GSK_RENDERER and LANGUAGE as they were */
+static char *system_renderer;
+static char *system_language;
 static gboolean choose_renderer;
 
-/* Must run while there is only one thread, since it changes the environment */
+/* These two must run while there is only one thread, since they change the
+ * environment. */
+
 static void
 select_renderer (void)
 {
@@ -85,6 +89,27 @@ select_renderer (void)
         renderer = "cairo";
     if (renderer)
         g_setenv ("GSK_RENDERER", renderer, TRUE);
+}
+
+/* Gettext looks at LANGUAGE for every text, so it has to stay set. The other
+ * settings of the locale, such as the format of dates, aren't affected. */
+static void
+select_language (void)
+{
+    const char *language = vnr_prefs_get ()->language;
+    const char *locale;
+
+    system_language = g_strdup (g_getenv ("LANGUAGE"));
+    if (*language)
+        g_setenv ("LANGUAGE", language, TRUE);
+
+    setlocale (LC_ALL, "");
+    /* LANGUAGE has no effect in the "C" and "C.UTF-8" locales */
+    locale = setlocale (LC_MESSAGES, NULL);
+    if (*language && locale[0] == 'C' && (!locale[1] || locale[1] == '.'))
+        setlocale (LC_MESSAGES, "en_US.UTF-8");
+    /* GTK would set it once more */
+    gtk_disable_setlocale ();
 }
 
 static void
@@ -122,6 +147,7 @@ vnr_application_startup (GApplication *application)
 {
     GtkApplication *app = GTK_APPLICATION (application);
     GtkCssProvider *provider;
+    const char *language = vnr_prefs_get ()->language;
 
     if (first_path && !g_file_test (first_path, G_FILE_TEST_IS_DIR))
         first_image = vnr_image_load (first_path);
@@ -131,8 +157,14 @@ vnr_application_startup (GApplication *application)
 
     if (choose_renderer)
         check_monitors ();
-    /* For the programs in "Open With", which this must not affect */
+    /* GTK goes by the locale, not by LANGUAGE */
+    if (*language)
+        gtk_widget_set_default_direction (g_str_equal (language, "ar")
+                                          || g_str_equal (language, "he")
+                                          ? GTK_TEXT_DIR_RTL : GTK_TEXT_DIR_LTR);
+    /* For programs that are started from here, which this must not affect */
     g_object_set_data (G_OBJECT (app), "system-renderer", system_renderer);
+    g_object_set_data (G_OBJECT (app), "system-language", system_language);
 
     provider = gtk_css_provider_new ();
     gtk_css_provider_load_from_resource (provider, RESOURCE_PATH "/style.css");
@@ -213,7 +245,7 @@ main (int argc, char *argv[])
     GtkApplication *app;
     int status;
 
-    setlocale (LC_ALL, "");
+    select_language ();
     select_renderer ();
     bindtextdomain (GETTEXT_PACKAGE, PACKAGE_LOCALE_DIR);
     bind_textdomain_codeset (GETTEXT_PACKAGE, "UTF-8");

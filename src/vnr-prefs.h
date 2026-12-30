@@ -72,6 +72,7 @@ typedef struct {
     int slideshow_timeout;
     int jpeg_quality;
     int png_compression;
+    const char *language;       /* code, or "" for the one of the system */
 } VnrPrefs;
 
 /* The preferences of the application, read from the disk on first use */

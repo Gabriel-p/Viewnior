@@ -4,5 +4,7 @@
     <file preprocess="xml-stripblanks">menus.ui</file>
     <file preprocess="xml-stripblanks">preferences.ui</file>
     <file>style.css</file>
+    <!-- GtkApplication adds this folder to the icon theme -->
+    <file alias="icons/scalable/actions/viewnior-crop-symbolic.svg">icons/actions/viewnior-crop-symbolic.svg</file>
   </gresource>
 </gresources>

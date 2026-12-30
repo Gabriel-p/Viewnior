@@ -76,6 +76,8 @@ void        vnr_image_save_async    (VnrImage *image, const char *format,
 gboolean    vnr_image_save_finish   (VnrImage *image, GAsyncResult *result,
                                      GError **error);
 
+/* @tag is the value of the EXIF tag */
+VnrOrientation vnr_orientation_from_exif (int tag);
 GdkPixbuf  *vnr_pixbuf_orient       (GdkPixbuf *pixbuf, VnrOrientation orientation);
 
 G_END_DECLS

@@ -386,10 +386,6 @@ msgstr "_Ominaisuudet"
 msgid "Properties"
 msgstr "Ominaisuudet"
 
-#: ../src/vnr-window.c:1764
-msgid "Open _With"
-msgstr "Avaa _sovelluksella"
-
 #: ../src/vnr-window.c:1765
 msgid "Open the selected image with a different application"
 msgstr "Avaa valittu kuva eri sovelluksella"

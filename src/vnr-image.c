@@ -23,6 +23,7 @@
 #include <string.h>
 
 #include "vnr-image.h"
+#include "vnr-webp.h"
 #include "uni-exiv2.hpp"
 #include "uni-texture.h"
 
@@ -126,14 +127,13 @@ vnr_pixbuf_orient (GdkPixbuf *pixbuf, VnrOrientation orientation)
     return result;
 }
 
-static VnrOrientation
-orientation_from_exif (const char *value)
+VnrOrientation
+vnr_orientation_from_exif (int tag)
 {
     static const VnrOrientation map[] = {
         { 0, 0 }, { 0, 0 }, { 0, 1 }, { 2, 0 }, { 2, 1 },
         { 3, 1 }, { 1, 0 }, { 1, 1 }, { 3, 0 },
     };
-    int tag = value ? atoi (value) : 0;
 
     return map[tag >= 1 && tag <= 8 ? tag : 0];
 }
@@ -174,6 +174,22 @@ decode_thread (GTask *task, gpointer source, gpointer path, GCancellable *cancel
     /* Before decoding, so that a later change is never missed */
     stat_file (path, &decoded->mtime, &decoded->size);
 
+    if (vnr_webp_check (path))
+    {
+        if (vnr_webp_load (path, &decoded->pixbuf, &decoded->anim, &error))
+        {
+            if (decoded->pixbuf)
+                uni_pixbuf_add_levels (decoded->pixbuf);
+            g_task_return_pointer (task, decoded, (GDestroyNotify) decoded_free);
+        }
+        else
+        {
+            decoded_free (decoded);
+            g_task_return_error (task, error);
+        }
+        return;
+    }
+
     anim = gdk_pixbuf_animation_new_from_file (path, &error);
     if (!anim)
     {
@@ -187,8 +203,12 @@ decode_thread (GTask *task, gpointer source, gpointer path, GCancellable *cancel
         GdkPixbuf *raw = gdk_pixbuf_animation_get_static_image (anim);
 
         if (raw)
+        {
+            const char *tag = gdk_pixbuf_get_option (raw, "orientation");
+
             decoded->pixbuf = vnr_pixbuf_orient (raw,
-                orientation_from_exif (gdk_pixbuf_get_option (raw, "orientation")));
+                                  vnr_orientation_from_exif (tag ? atoi (tag) : 1));
+        }
         g_object_unref (anim);
 
         if (!decoded->pixbuf)
@@ -277,8 +297,11 @@ vnr_image_is_modified (VnrImage *image)
 char *
 vnr_image_get_writable_format (VnrImage *image)
 {
-    GdkPixbufFormat *format = gdk_pixbuf_get_file_info (image->path, NULL, NULL);
+    GdkPixbufFormat *format;
 
+    if (vnr_webp_check (image->path))
+        return g_strdup ("webp");
+    format = gdk_pixbuf_get_file_info (image->path, NULL, NULL);
     if (!format || !gdk_pixbuf_format_is_writable (format))
         return NULL;
     return gdk_pixbuf_format_get_name (format);
@@ -384,8 +407,10 @@ save_thread (GTask *task, gpointer source, gpointer data, GCancellable *cancella
 
     /* Everything is prepared in memory and swapped in at the end, so a failure
      * half way through can't destroy the original file. */
-    if (gdk_pixbuf_save_to_bufferv (job->pixbuf, &buffer, &length, job->format,
-                                    keys, values, &error))
+    if (g_str_equal (job->format, "webp")
+        ? vnr_webp_save (job->pixbuf, path, job->jpeg_quality, &buffer, &length, &error)
+        : gdk_pixbuf_save_to_bufferv (job->pixbuf, &buffer, &length, job->format,
+                                      keys, values, &error))
     {
         GFile *file = g_file_new_for_path (path);
 

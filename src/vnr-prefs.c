@@ -64,6 +64,48 @@ static const struct {
     NUMBER  ("png-compression",   "png_scale",         png_compression, 9, 0, 9),
 };
 
+/* The translations in po/, and English */
+static const struct {
+    const char *code;
+    const char *name;
+} languages[] = {
+    { "", N_("System language") },
+    { "bs", "Bosanski" },
+    { "ca", "Català" },
+    { "ca@valencia", "Català (valencià)" },
+    { "cs", "Čeština" },
+    { "da", "Dansk" },
+    { "de", "Deutsch" },
+    { "en", "English" },
+    { "en_GB", "English (UK)" },
+    { "es", "Español" },
+    { "fr", "Français" },
+    { "gl", "Galego" },
+    { "it", "Italiano" },
+    { "lt", "Lietuvių" },
+    { "hu", "Magyar" },
+    { "nl", "Nederlands" },
+    { "nb_NO", "Norsk bokmål" },
+    { "oc", "Occitan" },
+    { "pl", "Polski" },
+    { "pt", "Português" },
+    { "pt_BR", "Português (Brasil)" },
+    { "sk", "Slovenčina" },
+    { "fi", "Suomi" },
+    { "sv", "Svenska" },
+    { "tr", "Türkçe" },
+    { "el", "Ελληνικά" },
+    { "bg", "Български" },
+    { "ru", "Русский" },
+    { "sr", "Српски" },
+    { "uk", "Українська" },
+    { "he", "עברית" },
+    { "ar", "العربية" },
+    { "ja", "日本語" },
+    { "zh_CN", "简体中文" },
+    { "zh_TW", "繁體中文" },
+};
+
 static VnrPrefs *prefs;
 static GtkWidget *dialog;
 static GtkSpinButton *timeout_spin;
@@ -72,6 +114,16 @@ static int *
 field (guint i)
 {
     return G_STRUCT_MEMBER_P (prefs, settings[i].offset);
+}
+
+/* The index of a language, which is 0 if there is no such one */
+static guint
+find_language (const char *code)
+{
+    for (guint i = 0; code && i < G_N_ELEMENTS (languages); i++)
+        if (g_str_equal (languages[i].code, code))
+            return i;
+    return 0;
 }
 
 static char *
@@ -84,7 +136,7 @@ VnrPrefs *
 vnr_prefs_get (void)
 {
     GKeyFile *conf;
-    char *path;
+    char *path, *language;
 
     if (prefs)
         return prefs;
@@ -106,7 +158,10 @@ vnr_prefs_get (void)
         g_clear_error (&error);
         *field (i) = value;
     }
+    language = g_key_file_get_string (conf, GROUP, "language", NULL);
+    prefs->language = languages[find_language (language)].code;
 
+    g_free (language);
     g_free (path);
     g_key_file_free (conf);
     return prefs;
@@ -127,6 +182,7 @@ vnr_prefs_save (void)
         else
             g_key_file_set_integer (conf, GROUP, settings[i].key, *field (i));
     }
+    g_key_file_set_string (conf, GROUP, "language", prefs->language);
 
     g_mkdir_with_parents (dir, 0700);
     if (!g_key_file_save_to_file (conf, path, &error))
@@ -190,6 +246,35 @@ notify_cb (GObject *widget, GParamSpec *pspec, gpointer index)
     setting_changed (widget, GPOINTER_TO_UINT (index));
 }
 
+/* Too many texts are already on the screen to replace them all, so this takes
+ * effect at the next start. */
+static void
+language_changed_cb (GtkDropDown *drop_down, GParamSpec *pspec, gpointer note)
+{
+    guint i = gtk_drop_down_get_selected (drop_down);
+
+    if (i >= G_N_ELEMENTS (languages) || prefs->language == languages[i].code)
+        return;
+    prefs->language = languages[i].code;
+    vnr_prefs_save ();
+    gtk_widget_set_visible (note, TRUE);
+}
+
+static void
+build_language_setting (GtkBuilder *builder)
+{
+    GtkDropDown *drop_down = GTK_DROP_DOWN (gtk_builder_get_object (builder, "language"));
+    GtkStringList *names = gtk_string_list_new (NULL);
+
+    for (guint i = 0; i < G_N_ELEMENTS (languages); i++)
+        gtk_string_list_append (names, i ? languages[i].name : _(languages[i].name));
+    gtk_drop_down_set_model (drop_down, G_LIST_MODEL (names));
+    g_object_unref (names);
+    gtk_drop_down_set_selected (drop_down, find_language (prefs->language));
+    g_signal_connect (drop_down, "notify::selected", G_CALLBACK (language_changed_cb),
+                      gtk_builder_get_object (builder, "language_note"));
+}
+
 static void
 build_dialog (void)
 {
@@ -227,6 +312,7 @@ build_dialog (void)
         }
     }
 
+    build_language_setting (builder);
     timeout_spin = GTK_SPIN_BUTTON (gtk_builder_get_object (builder, "slideshow_timeout"));
     dialog = GTK_WIDGET (gtk_builder_get_object (builder, "window"));
     g_object_add_weak_pointer (G_OBJECT (dialog), (gpointer *) &dialog);

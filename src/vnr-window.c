@@ -108,7 +108,6 @@ G_DEFINE_FINAL_TYPE (VnrWindow, vnr_window, GTK_TYPE_APPLICATION_WINDOW)
 static void show_file            (VnrWindow *window);
 static void save_image           (VnrWindow *window);
 static void set_mode             (VnrWindow *window, VnrWindowMode mode);
-static void update_open_with     (VnrWindow *window);
 
 /*************************************************************/
 /***** Helpers ***********************************************/
@@ -360,11 +359,8 @@ update_bars (VnrWindow *window)
         GObject *model = gtk_builder_get_object (builder, "menu-bar");
 
         window->menu_bar = gtk_popover_menu_bar_new_from_model (G_MENU_MODEL (model));
-        g_object_set_data (G_OBJECT (window->menu_bar), "open-with",
-                           gtk_builder_get_object (builder, "open-with-1"));
         gtk_box_prepend (GTK_BOX (window->layout), window->menu_bar);
         g_object_unref (builder);
-        update_open_with (window);
     }
     if (window->menu_bar)
         gtk_widget_set_visible (window->menu_bar, menu_bar);
@@ -478,9 +474,6 @@ preload_neighbours (gpointer data)
     }
     g_ptr_array_unref (window->cache);
     window->cache = cache;
-
-    if (window->menu_bar && gtk_widget_get_visible (window->menu_bar))
-        update_open_with (window);
     return G_SOURCE_REMOVE;
 }
 
@@ -1250,62 +1243,13 @@ ask_delete (VnrWindow *window)
 /***** Menus and dialogs *************************************/
 /*************************************************************/
 
-/* Lists the applications for the current image in a menu that is about to open */
-static void
-fill_open_with (VnrWindow *window, GMenu *menu)
-{
-    GList *apps = NULL;
-
-    g_menu_remove_all (menu);
-
-    if (window->image)
-    {
-        GFile *file = g_file_new_for_path (window->image->path);
-        GFileInfo *info = g_file_query_info (file, G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE,
-                                             G_FILE_QUERY_INFO_NONE, NULL, NULL);
-
-        if (info && g_file_info_get_content_type (info))
-            apps = g_app_info_get_all_for_type (g_file_info_get_content_type (info));
-        g_clear_object (&info);
-        g_object_unref (file);
-    }
-
-    for (GList *it = apps; it; it = it->next)
-    {
-        const char *id = g_app_info_get_id (it->data);
-        GMenuItem *item;
-
-        /* Not this application itself */
-        if (!id || g_str_equal (id, APP_ID ".desktop") || g_str_equal (id, "viewnior.desktop"))
-            continue;
-
-        item = g_menu_item_new (g_app_info_get_name (it->data), NULL);
-        g_menu_item_set_action_and_target (item, "win.open-with", "s", id);
-        if (g_app_info_get_icon (it->data))
-            g_menu_item_set_icon (item, g_app_info_get_icon (it->data));
-        g_menu_append_item (menu, item);
-        g_object_unref (item);
-    }
-    g_list_free_full (apps, g_object_unref);
-}
-
-static void
-update_open_with (VnrWindow *window)
-{
-    if (window->menu_bar)
-        fill_open_with (window, g_object_get_data (G_OBJECT (window->menu_bar), "open-with"));
-}
-
 static GtkWidget *
-create_menu (const char *name, const char *open_with)
+create_menu (const char *name)
 {
     GtkBuilder *builder = gtk_builder_new_from_resource (RESOURCE_PATH "/menus.ui");
     GtkWidget *menu = gtk_popover_menu_new_from_model_full (
         G_MENU_MODEL (gtk_builder_get_object (builder, name)), GTK_POPOVER_MENU_NESTED);
 
-    /* Kept alive by the menu it is in */
-    g_object_set_data (G_OBJECT (menu), "open-with",
-                       gtk_builder_get_object (builder, open_with));
     g_object_unref (builder);
     return menu;
 }
@@ -1314,14 +1258,8 @@ create_menu (const char *name, const char *open_with)
 static void
 menu_button_cb (GtkMenuButton *button, gpointer data)
 {
-    GtkPopover *menu = gtk_menu_button_get_popover (button);
-
-    if (!menu)
-    {
-        menu = GTK_POPOVER (create_menu ("button-menu", "open-with-2"));
-        gtk_menu_button_set_popover (button, GTK_WIDGET (menu));
-    }
-    fill_open_with (data, g_object_get_data (G_OBJECT (menu), "open-with"));
+    if (!gtk_menu_button_get_popover (button))
+        gtk_menu_button_set_popover (button, create_menu ("button-menu"));
 }
 
 static void
@@ -1329,13 +1267,12 @@ show_context_menu (VnrWindow *window, double x, double y)
 {
     if (!window->context_menu)
     {
-        window->context_menu = create_menu ("context-menu", "open-with-3");
+        window->context_menu = create_menu ("context-menu");
         gtk_popover_set_has_arrow (GTK_POPOVER (window->context_menu), FALSE);
         gtk_widget_set_halign (window->context_menu, GTK_ALIGN_START);
         /* Not in the view, as that has no layout manager to place it */
         gtk_widget_set_parent (window->context_menu, window->overlay);
     }
-    fill_open_with (window, g_object_get_data (G_OBJECT (window->context_menu), "open-with"));
     gtk_popover_set_pointing_to (GTK_POPOVER (window->context_menu),
                                  &(GdkRectangle) { x, y, 1, 1 });
     gtk_popover_popup (GTK_POPOVER (window->context_menu));
@@ -1408,6 +1345,7 @@ choose_files (VnrWindow *window, gboolean folders)
         gtk_file_filter_set_name (images, _("All Images"));
         gtk_file_filter_add_pixbuf_formats (images);
         gtk_file_filter_add_mime_type (images, "image/vnd.microsoft.icon");
+        gtk_file_filter_add_mime_type (images, "image/webp");
         gtk_file_filter_set_name (all, _("All Files"));
         gtk_file_filter_add_pattern (all, "*");
         g_list_store_append (filters, images);
@@ -1421,6 +1359,32 @@ choose_files (VnrWindow *window, gboolean folders)
                                        files_chosen_cb, g_object_ref (window));
     }
     g_object_unref (dialog);
+}
+
+static void
+restore_variable (GAppLaunchContext *context, const char *name, const char *key)
+{
+    const char *value = g_object_get_data (G_OBJECT (g_application_get_default ()), key);
+
+    if (value)
+        g_app_launch_context_setenv (context, name, value);
+    else
+        g_app_launch_context_unsetenv (context, name);
+}
+
+/* The browser must not inherit the language and the renderer of Viewnior */
+static gboolean
+open_link_cb (GtkWidget *dialog, const char *uri, gpointer data)
+{
+    GdkDisplay *display = gtk_widget_get_display (dialog);
+    GAppLaunchContext *context =
+        G_APP_LAUNCH_CONTEXT (gdk_display_get_app_launch_context (display));
+
+    restore_variable (context, "GSK_RENDERER", "system-renderer");
+    restore_variable (context, "LANGUAGE", "system-language");
+    g_app_info_launch_default_for_uri_async (uri, context, NULL, NULL, NULL);
+    g_object_unref (context);
+    return TRUE;
 }
 
 static void
@@ -1451,6 +1415,7 @@ show_about (VnrWindow *window)
                                       NULL);
 
     gtk_about_dialog_add_credit_section (GTK_ABOUT_DIALOG (dialog), _("GTK 4 port by"), porters);
+    g_signal_connect (dialog, "activate-link", G_CALLBACK (open_link_cb), NULL);
     gtk_window_present (GTK_WINDOW (dialog));
     g_free (comments);
 }
@@ -1505,44 +1470,6 @@ properties_action (GSimpleAction *action, GVariant *parameter, gpointer data)
     gtk_window_present (GTK_WINDOW (window->properties));
 }
 
-static void
-open_with_action (GSimpleAction *action, GVariant *parameter, gpointer data)
-{
-    VnrWindow *window = data;
-    const char *id = g_variant_get_string (parameter, NULL);
-    GList *apps = g_app_info_get_all ();
-
-    for (GList *it = apps; it && window->image; it = it->next)
-    {
-        if (g_strcmp0 (g_app_info_get_id (it->data), id) == 0)
-        {
-            GFile *file = g_file_new_for_path (window->image->path);
-            GList files = { file, NULL, NULL };
-            GdkAppLaunchContext *context =
-                gdk_display_get_app_launch_context (gtk_widget_get_display (GTK_WIDGET (window)));
-            const char *renderer = g_object_get_data (G_OBJECT (g_application_get_default ()),
-                                                      "system-renderer");
-            GError *error = NULL;
-
-            if (renderer)
-                g_app_launch_context_setenv (G_APP_LAUNCH_CONTEXT (context),
-                                             "GSK_RENDERER", renderer);
-            else
-                g_app_launch_context_unsetenv (G_APP_LAUNCH_CONTEXT (context), "GSK_RENDERER");
-
-            if (!g_app_info_launch (it->data, &files, G_APP_LAUNCH_CONTEXT (context), &error))
-            {
-                vnr_message_area_show_error (get_message_area (window), error->message);
-                g_error_free (error);
-            }
-            g_object_unref (context);
-            g_object_unref (file);
-            break;
-        }
-    }
-    g_list_free_full (apps, g_object_unref);
-}
-
 /* Actions that switch a preference */
 static void
 toggle_action (GSimpleAction *action, GVariant *parameter, gpointer data)
@@ -1568,7 +1495,6 @@ toggle_action (GSimpleAction *action, GVariant *parameter, gpointer data)
 static const GActionEntry actions[] = {
     { "open", open_action },
     { "open-dir", open_dir_action },
-    { "open-with", open_with_action, "s" },
     { "save", save_action },
     { "reload", reload_action },
     { "properties", properties_action },
@@ -1950,6 +1876,7 @@ build_toolbar (VnrWindow *window)
               _("Rotate image anti-clockwise"), "win.rotate-ccw");
     add_tool (window, "object-rotate-right-symbolic",
               _("Rotate image clockwise"), "win.rotate-cw");
+    add_tool (window, "viewnior-crop-symbolic", _("Crop Image"), "win.crop");
 
     gtk_widget_set_hexpand (spacer, TRUE);
     gtk_box_append (GTK_BOX (window->toolbar), spacer);

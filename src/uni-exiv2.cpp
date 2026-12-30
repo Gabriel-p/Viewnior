@@ -21,6 +21,7 @@
  */
 
 #include <config.h>
+#include <cstring>
 #include <exiv2/exiv2.hpp>
 #include <glib/gi18n.h>
 #include <string>
@@ -91,6 +92,30 @@ uni_read_exiv2_map (const char *path, UniMetadataFunc callback, void *user_data)
     } catch (const std::exception &e) {
         g_debug ("Exiv2: %s", e.what ());
     }
+}
+
+int
+uni_exiv2_get_orientation (const guint8 *data, gsize length)
+{
+    Exiv2::LogMsg::setLevel (Exiv2::LogMsg::mute);
+
+    /* Some programs start the block like in a JPEG file */
+    if (length > 6 && memcmp (data, "Exif\0\0", 6) == 0) {
+        data += 6;
+        length -= 6;
+    }
+
+    try {
+        Exiv2::ExifData exif;
+
+        Exiv2::ExifParser::decode (exif, data, length);
+        auto pos = exif.findKey (Exiv2::ExifKey ("Exif.Image.Orientation"));
+        if (pos != exif.end () && pos->count () > 0)
+            return std::stoi (pos->toString ());
+    } catch (const std::exception &e) {
+        g_debug ("Exiv2: %s", e.what ());
+    }
+    return 1;
 }
 
 void

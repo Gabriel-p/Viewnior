@@ -10,6 +10,7 @@ viewnior_sources = files(
   'vnr-message-area.c',
   'vnr-prefs.c',
   'vnr-properties-dialog.c',
+  'vnr-webp.c',
   'vnr-window.c',
 )
 

@@ -32,6 +32,9 @@ typedef void (*UniMetadataFunc) (const char *label, const char *value, void *use
 /* Calls @callback for every known tag of the file */
 void uni_read_exiv2_map      (const char *path, UniMetadataFunc callback, void *user_data);
 
+/* The orientation tag of a block of EXIF data, or 1 */
+int  uni_exiv2_get_orientation (const guint8 *data, gsize length);
+
 /* Adds the metadata of the file at @path to the encoded image in @buffer, which
  * is replaced. It is left as it is if the format can't carry metadata. */
 void uni_exiv2_copy_metadata (const char *path, char **buffer, gsize *length);

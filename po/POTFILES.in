@@ -8,5 +8,7 @@ src/uni-exiv2.cpp
 src/vnr-crop.c
 src/vnr-image.c
 src/vnr-message-area.c
+src/vnr-prefs.c
 src/vnr-properties-dialog.c
+src/vnr-webp.c
 src/vnr-window.c

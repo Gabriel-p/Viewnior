@@ -384,10 +384,6 @@ msgstr "_Egenskaper"
 msgid "Properties"
 msgstr "Egenskaper"
 
-#: ../src/vnr-window.c:1764
-msgid "Open _With"
-msgstr "Åpne _Med"
-
 #: ../src/vnr-window.c:1765
 msgid "Open the selected image with a different application"
 msgstr "Åpne det valge bildet med en annen applikasjon"
