@@ -31,6 +31,8 @@
  * image pixel, so that 100% is sharp on scaled displays too. */
 
 #define SCROLL_STEP 20.0
+/* After this many microseconds, an animated zoom has done 63% of its way */
+#define ZOOM_TIME 50000.0
 
 G_GNUC_BEGIN_IGNORE_DEPRECATIONS    /* GdkPixbufAnimationIter needs GTimeVal */
 
@@ -47,6 +49,16 @@ struct _UniImageView {
     GdkRGBA background;         /* transparent means the theme's own */
     int request_width;
     int request_height;
+
+    /* A running zoom animation. The point at the given fractions of the image
+     * stays at @anchor_x, @anchor_y in the widget. */
+    guint zoom_tick;
+    gint64 zoom_time;
+    double zoom_target;
+    double anchor_x;
+    double anchor_y;
+    double fraction_x;
+    double fraction_y;
 
     double drag_x;
     double drag_y;
@@ -95,6 +107,14 @@ get_zoomed_size (UniImageView *view, double zoom, double *width, double *height)
     *height = MAX (round (gdk_texture_get_height (view->texture) * zoom), 1) / scale;
 }
 
+static void
+stop_zooming (UniImageView *view)
+{
+    if (view->zoom_tick)
+        gtk_widget_remove_tick_callback (GTK_WIDGET (view), view->zoom_tick);
+    view->zoom_tick = 0;
+}
+
 /* A size that is over by less than a device pixel only comes from rounding. */
 static gboolean
 is_bigger (UniImageView *view, double size, double available)
@@ -118,7 +138,13 @@ get_image_rect (UniImageView *view, graphene_rect_t *rect)
     y = is_bigger (view, height, available_h)
         ? -gtk_adjustment_get_value (view->vadj) : (available_h - height) / 2;
 
-    /* On whole device pixels, or the image would be blurred */
+    /* On whole device pixels, or the image would be blurred. That can't be seen
+     * during an animation, but jumping from pixel to pixel can. */
+    if (view->zoom_tick)
+    {
+        graphene_rect_init (rect, x, y, width, height);
+        return;
+    }
     graphene_rect_init (rect, floor (x * scale + 0.5) / scale,
                         floor (y * scale + 0.5) / scale, width, height);
 }
@@ -181,13 +207,15 @@ uni_image_view_snapshot (GtkWidget *widget, GtkSnapshot *snapshot)
                                                gtk_widget_get_height (widget));
     graphene_rect_t image;
 
-    if (view->background.alpha > 0)
+    if (view->texture)
+        get_image_rect (view, &image);
+    if (view->background.alpha > 0
+        && !(view->texture && graphene_rect_contains_rect (&image, &area)))
         gtk_snapshot_append_color (snapshot, &view->background, &area);
 
     if (!view->texture)
         return;
 
-    get_image_rect (view, &image);
     uni_texture_snapshot (view->texture, widget, snapshot, &image, view->smooth);
 }
 
@@ -303,6 +331,7 @@ uni_image_view_step (UniImageView *view)
 static void
 clear_image (UniImageView *view)
 {
+    stop_zooming (view);
     g_clear_handle_id (&view->anim_source, g_source_remove);
     g_clear_object (&view->iter);
     g_clear_object (&view->anim);
@@ -350,29 +379,86 @@ uni_image_view_get_zoom (UniImageView *view)
     return view->zoom;
 }
 
+static void
+set_anchor (UniImageView *view, double x, double y)
+{
+    graphene_rect_t image;
+
+    get_image_rect (view, &image);
+    view->anchor_x = x;
+    view->anchor_y = y;
+    view->fraction_x = CLAMP ((x - image.origin.x) / image.size.width, 0, 1);
+    view->fraction_y = CLAMP ((y - image.origin.y) / image.size.height, 0, 1);
+}
+
+static void
+zoom_around_anchor (UniImageView *view, double zoom)
+{
+    double width, height;
+
+    view->zoom = zoom;
+    get_zoomed_size (view, zoom, &width, &height);
+    configure_adjustments (view, view->fraction_x * width - view->anchor_x,
+                           view->fraction_y * height - view->anchor_y);
+}
+
 /* Zooms while keeping the point of the image at @x, @y in place */
 void
 uni_image_view_set_zoom_at (UniImageView *view, double zoom, double x, double y)
 {
-    graphene_rect_t image;
-    double width, height, fraction_x, fraction_y;
-
-    view->fitting = UNI_FITTING_NONE;
     zoom = CLAMP (zoom, UNI_ZOOM_MIN, UNI_ZOOM_MAX);
+    stop_zooming (view);
+    view->fitting = UNI_FITTING_NONE;
 
     if (!view->texture || gtk_widget_get_width (GTK_WIDGET (view)) <= 0)
     {
         view->zoom = zoom;
         return;
     }
+    set_anchor (view, x, y);
+    zoom_around_anchor (view, zoom);
+}
 
-    get_image_rect (view, &image);
-    fraction_x = CLAMP ((x - image.origin.x) / image.size.width, 0, 1);
-    fraction_y = CLAMP ((y - image.origin.y) / image.size.height, 0, 1);
+/* Covers a fixed part of the remaining way per time, so that it starts at once,
+ * ends softly, and further steps of the wheel blend in */
+static gboolean
+zoom_tick_cb (GtkWidget *widget, GdkFrameClock *clock, gpointer data)
+{
+    UniImageView *view = UNI_IMAGE_VIEW (widget);
+    gint64 now = gdk_frame_clock_get_frame_time (clock);
+    double elapsed = view->zoom_time ? now - view->zoom_time : G_USEC_PER_SEC / 60;
+    double rest = log (view->zoom_target / view->zoom) * exp (-elapsed / ZOOM_TIME);
 
-    view->zoom = zoom;
-    get_zoomed_size (view, zoom, &width, &height);
-    configure_adjustments (view, fraction_x * width - x, fraction_y * height - y);
+    view->zoom_time = now;
+    if (fabs (rest) < 0.002)
+    {
+        view->zoom_tick = 0;
+        zoom_around_anchor (view, view->zoom_target);
+        return G_SOURCE_REMOVE;
+    }
+    zoom_around_anchor (view, view->zoom_target / exp (rest));
+    return G_SOURCE_CONTINUE;
+}
+
+/* Like uni_image_view_set_zoom_at(), but animated and relative to the zoom that a
+ * running animation leads to */
+void
+uni_image_view_zoom_smoothly (UniImageView *view, double factor, double x, double y)
+{
+    double from = view->zoom_tick ? view->zoom_target : view->zoom;
+
+    if (!view->texture || !gtk_widget_get_mapped (GTK_WIDGET (view)))
+        return;
+
+    view->fitting = UNI_FITTING_NONE;
+    view->zoom_target = CLAMP (from * factor, UNI_ZOOM_MIN, UNI_ZOOM_MAX);
+    set_anchor (view, x, y);
+    if (!view->zoom_tick)
+    {
+        view->zoom_time = 0;
+        view->zoom_tick = gtk_widget_add_tick_callback (GTK_WIDGET (view), zoom_tick_cb,
+                                                        NULL, NULL);
+    }
 }
 
 void
@@ -392,6 +478,7 @@ uni_image_view_get_fitting (UniImageView *view)
 void
 uni_image_view_set_fitting (UniImageView *view, UniFittingMode fitting)
 {
+    stop_zooming (view);
     view->fitting = fitting;
     update_layout (view);
 }
@@ -410,6 +497,7 @@ uni_image_view_fits (UniImageView *view)
 void
 uni_image_view_scroll_by (UniImageView *view, double dx, double dy)
 {
+    stop_zooming (view);
     gtk_adjustment_set_value (view->hadj, gtk_adjustment_get_value (view->hadj) + dx);
     gtk_adjustment_set_value (view->vadj, gtk_adjustment_get_value (view->vadj) + dy);
 }
@@ -440,6 +528,7 @@ uni_image_view_center_on (UniImageView *view, double x, double y)
 {
     double width, height;
 
+    stop_zooming (view);
     get_zoomed_size (view, view->zoom, &width, &height);
     gtk_adjustment_set_value (view->hadj,
                               x * width - gtk_widget_get_width (GTK_WIDGET (view)) / 2.0);
@@ -450,6 +539,7 @@ uni_image_view_center_on (UniImageView *view, double x, double y)
 static void
 drag_begin_cb (GtkGestureDrag *gesture, double x, double y, UniImageView *view)
 {
+    stop_zooming (view);
     view->drag_x = gtk_adjustment_get_value (view->hadj);
     view->drag_y = gtk_adjustment_get_value (view->vadj);
 }

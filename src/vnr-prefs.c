@@ -56,6 +56,8 @@ static const struct {
     NUMBER  ("slideshow-timeout", "slideshow_timeout", slideshow_timeout, 5, 1, 30),
     BOOLEAN ("auto-resize",       NULL,                auto_resize, FALSE),
     NUMBER  ("behavior-wheel",    "action_wheel",      behavior_wheel, VNR_PREFS_WHEEL_ZOOM, 0, VNR_PREFS_WHEEL_SCROLL),
+    NUMBER  ("zoom-step",         "zoom_step",         zoom_step, 10, 1, 50),
+    BOOLEAN ("smooth-zoom",       "smooth_zoom",       smooth_zoom, TRUE),
     NUMBER  ("behavior-click",    "action_click",      behavior_click, VNR_PREFS_CLICK_ZOOM, 0, VNR_PREFS_CLICK_NEXT),
     NUMBER  ("behavior-modify",   "action_modify",     behavior_modify, VNR_PREFS_MODIFY_ASK, 0, VNR_PREFS_MODIFY_IGNORE),
     NUMBER  ("jpeg-quality",      "jpeg_scale",        jpeg_quality, 90, 0, 100),

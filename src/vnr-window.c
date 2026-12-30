@@ -89,6 +89,8 @@ struct _VnrWindow {
     gboolean toolbar_floating;
     double pointer_x;
     double pointer_y;
+    double mouse_x;             /* in the view */
+    double mouse_y;
     double wheel_steps;
     double pinch_zoom;
 
@@ -1742,6 +1744,14 @@ click_cb (GtkGestureClick *gesture, int n_press, double x, double y, VnrWindow *
     }
 }
 
+/* Scroll events don't say where the mouse is, so that is kept track of */
+static void
+view_motion_cb (GtkEventControllerMotion *controller, double x, double y, VnrWindow *window)
+{
+    window->mouse_x = x;
+    window->mouse_y = y;
+}
+
 static gboolean
 scroll_cb (GtkEventControllerScroll *controller, double dx, double dy, VnrWindow *window)
 {
@@ -1749,7 +1759,7 @@ scroll_cb (GtkEventControllerScroll *controller, double dx, double dy, VnrWindow
     GdkModifierType state = gtk_event_controller_get_current_event_state (base);
     int wheel = vnr_prefs_get ()->behavior_wheel;
     gboolean sideways = fabs (dx) > fabs (dy);
-    gboolean zoom;
+    gboolean is_touchpad, zoom;
     double steps = sideways ? dx : dy;
 
     if (state & GDK_CONTROL_MASK)
@@ -1757,7 +1767,8 @@ scroll_cb (GtkEventControllerScroll *controller, double dx, double dy, VnrWindow
     if (wheel == VNR_PREFS_WHEEL_SCROLL)
         return GDK_EVENT_PROPAGATE;     /* to the scrolled window */
 
-    if (gtk_event_controller_scroll_get_unit (controller) == GDK_SCROLL_UNIT_SURFACE)
+    is_touchpad = gtk_event_controller_scroll_get_unit (controller) == GDK_SCROLL_UNIT_SURFACE;
+    if (is_touchpad)
         steps /= PIXELS_PER_WHEEL_STEP;
 
     /* The other direction, and Shift, do the respective other thing */
@@ -1767,26 +1778,16 @@ scroll_cb (GtkEventControllerScroll *controller, double dx, double dy, VnrWindow
 
     if (zoom)
     {
-        double x = gtk_widget_get_width (window->view) / 2.0;
-        double y = gtk_widget_get_height (window->view) / 2.0;
-        GdkEvent *event = gtk_event_controller_get_current_event (base);
-        graphene_point_t point;
-        double native_x, native_y;
-
-        if (event && gdk_event_get_position (event, &x, &y))
-        {
-            gtk_native_get_surface_transform (GTK_NATIVE (window), &native_x, &native_y);
-            if (gtk_widget_compute_point (GTK_WIDGET (window), window->view,
-                                          &GRAPHENE_POINT_INIT (x - native_x, y - native_y),
-                                          &point))
-            {
-                x = point.x;
-                y = point.y;
-            }
-        }
-        uni_image_view_set_zoom_at (get_view (window),
-                                    uni_image_view_get_zoom (get_view (window))
-                                        * pow (UNI_ZOOM_STEP, -steps), x, y);
+        VnrPrefs *prefs = vnr_prefs_get ();
+        double factor = pow (1 + prefs->zoom_step / 100.0, -steps);
+        /* Touchpads are smooth by themselves */
+        if (prefs->smooth_zoom && !is_touchpad)
+            uni_image_view_zoom_smoothly (get_view (window), factor,
+                                          window->mouse_x, window->mouse_y);
+        else
+            uni_image_view_set_zoom_at (get_view (window),
+                                        uni_image_view_get_zoom (get_view (window)) * factor,
+                                        window->mouse_x, window->mouse_y);
         return GDK_EVENT_STOP;
     }
 
@@ -2002,6 +2003,11 @@ add_controllers (VnrWindow *window)
     controller = gtk_event_controller_motion_new ();
     g_signal_connect (controller, "motion", G_CALLBACK (motion_cb), window);
     gtk_widget_add_controller (window->overlay, controller);
+
+    controller = gtk_event_controller_motion_new ();
+    g_signal_connect (controller, "enter", G_CALLBACK (view_motion_cb), window);
+    g_signal_connect (controller, "motion", G_CALLBACK (view_motion_cb), window);
+    gtk_widget_add_controller (window->view, controller);
 }
 
 static void

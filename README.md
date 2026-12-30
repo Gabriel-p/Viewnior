@@ -37,7 +37,9 @@ To install for yourself only, use `--prefix=$HOME/.local` and leave out `sudo`.
 
 ## Drawing
 
-Viewnior draws on the CPU, because for an image viewer that starts faster and takes less memory than using the graphics card. Only if a monitor has more than about 4 million pixels, it leaves the choice to GTK. To choose yourself, set the environment variable `VIEWNIOR_RENDERER` to a value that GTK accepts for `GSK_RENDERER`, such as `gl`, `ngl`, `vulkan` or `cairo`.
+By default, zooming with the mouse wheel is animated. GTK then draws with the graphics card, as only that is fast enough for a fluent animation. If you turn off "Smooth zooming with the mouse wheel" in the preferences, Viewnior draws on the CPU instead, which opens images faster (by 0.1 to 0.2 seconds on a computer from 2012) and takes less memory. Only if a monitor has more than about 4 million pixels, the choice is always left to GTK.
+
+To choose yourself, set the environment variable `VIEWNIOR_RENDERER` to a value that GTK accepts for `GSK_RENDERER`, such as `gl`, `ngl`, `vulkan` or `cairo`.
 
 ## How to report issues
 

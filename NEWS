@@ -1,3 +1,12 @@
+Viewnior 2.1
+------------
+
+ - Zoom smoothly with the mouse wheel. This can be turned off in the preferences,
+   where the zoom per wheel step can be set, too.
+
+Fixed:
+ - Zooming with the mouse wheel now keeps the point under the mouse in place
+
 Viewnior 2.0
 ------------
 

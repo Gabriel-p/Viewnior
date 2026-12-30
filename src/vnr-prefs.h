@@ -53,11 +53,13 @@ typedef enum {
 typedef struct {
     int zoom;
     int behavior_wheel;
+    int zoom_step;              /* of the mouse wheel, in percent */
     int behavior_click;
     int behavior_modify;
     gboolean fit_on_fullscreen;
     gboolean show_hidden;
     gboolean smooth_images;
+    gboolean smooth_zoom;
     gboolean confirm_delete;
     gboolean reload_on_save;
     gboolean show_menu_bar;

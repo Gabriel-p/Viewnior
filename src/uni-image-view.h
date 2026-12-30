@@ -51,6 +51,7 @@ void           uni_image_view_step            (UniImageView *view);
 double         uni_image_view_get_zoom        (UniImageView *view);
 void           uni_image_view_set_zoom        (UniImageView *view, double zoom);
 void           uni_image_view_set_zoom_at     (UniImageView *view, double zoom, double x, double y);
+void           uni_image_view_zoom_smoothly   (UniImageView *view, double factor, double x, double y);
 UniFittingMode uni_image_view_get_fitting     (UniImageView *view);
 void           uni_image_view_set_fitting     (UniImageView *view, UniFittingMode fitting);
 

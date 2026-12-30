@@ -21,6 +21,7 @@
 #include <glib/gi18n.h>
 #include <locale.h>
 
+#include "vnr-prefs.h"
 #include "vnr-window.h"
 
 /* The first file on the command line. It is decoded on another thread while GTK
@@ -63,9 +64,10 @@ typedef GtkApplicationClass VnrApplicationClass;
 static GType vnr_application_get_type (void);
 G_DEFINE_TYPE (VnrApplication, vnr_application, GTK_TYPE_APPLICATION)
 
-/* GTK draws with OpenGL or Vulkan by default. Setting that up takes longer than
- * opening an image, and it needs more memory. Up to this many pixels, drawing on
- * the CPU is fast enough, so it is preferred unless there is a larger monitor. */
+/* GTK draws with OpenGL or Vulkan by default. An animated zoom needs that to be
+ * fluent, but setting it up takes longer than opening an image. Without the
+ * animation, drawing on the CPU is preferred, as it is fast enough for monitors
+ * with up to this many pixels. */
 #define MAX_PIXELS_FOR_CPU (2560 * 1600)
 
 static char *system_renderer;   /* GSK_RENDERER as it was */
@@ -73,13 +75,16 @@ static gboolean choose_renderer;
 
 /* Must run while there is only one thread, since it changes the environment */
 static void
-prefer_cpu_rendering (void)
+select_renderer (void)
 {
     const char *renderer = g_getenv ("VIEWNIOR_RENDERER");
 
     system_renderer = g_strdup (g_getenv ("GSK_RENDERER"));
-    choose_renderer = !renderer;
-    g_setenv ("GSK_RENDERER", renderer ? renderer : "cairo", TRUE);
+    choose_renderer = !renderer && !vnr_prefs_get ()->smooth_zoom;
+    if (choose_renderer)
+        renderer = "cairo";
+    if (renderer)
+        g_setenv ("GSK_RENDERER", renderer, TRUE);
 }
 
 static void
@@ -209,7 +214,7 @@ main (int argc, char *argv[])
     int status;
 
     setlocale (LC_ALL, "");
-    prefer_cpu_rendering ();
+    select_renderer ();
     bindtextdomain (GETTEXT_PACKAGE, PACKAGE_LOCALE_DIR);
     bind_textdomain_codeset (GETTEXT_PACKAGE, "UTF-8");
     textdomain (GETTEXT_PACKAGE);
